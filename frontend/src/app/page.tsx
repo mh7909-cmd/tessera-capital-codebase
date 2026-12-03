@@ -1,591 +1,1838 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { Activity, Shield, Terminal, Zap, Info, Cpu, Globe, ExternalLink } from "lucide-react";
+import TopBar from "@/components/TopBar";
+import KpiCards from "@/components/KpiCards";
+import QuoteWidget from "@/components/widgets/QuoteWidget";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow
+} from "@/components/ui/table";
+import {
+  Phone, Sparkles, ChevronRight,
+  Loader2, CheckCircle2, XCircle, Play, RefreshCw, RotateCcw,
+  Search, Activity, Circle,
+  FileText, TrendingUp, Calendar, ExternalLink, PhoneCall,
+  ArrowRight, Lock, User, Building2, Mic, UserPlus, SkipForward,
+  Swords, Lightbulb, Users, Scale, Info, Download,
+  FileDown, Copy, Check, AlertTriangle, Inbox, PhoneOff, Calculator, Database, Printer
+} from "lucide-react";
 
-// --- Types ---
+const API_BASE = "http://127.0.0.1:8000";
+
+type StageStatus = "Not started" | "Running" | "Done" | "Failed";
+type StageScreen = "STAGE_1" | "STAGE_2" | "STAGE_3" | "STAGE_4";
+type PublicSubTab = "FUNDAMENTALS" | "QUARTERLY" | "CALENDAR";
+
 interface LogEntry {
   id: string;
+  time: string;
   data: string;
+  isError?: boolean;
 }
 
-interface UiSignal {
+interface Citation {
+  id: number;
+  source: string;
   type: string;
-  phase?: string;
-  ticker?: string;
-  gid?: string;
-  msg?: string;
 }
 
-// --- Sheet constants (match .env) ---
-const SHEET_DILIGENCE = "1HN7Fm3zoK6EsuGmzaLd4Hrj_fKJYMbZsCrmMJcrjRr8";
-// Pipeline Queue + Leads are tabs on the SAME sheet — differentiated by gid only
-const SHEET_PIPELINE  = "1sH3zh2R2eUWsGFZr4oLe6hV5W47ulr_5JJzhFydcjTM";
-const GID_PIPELINE    = "1461012877";   // "Pipeline Queue" tab
-const GID_LEADS       = "869077955";    // "Leads" tab
+interface Lead {
+  name: string;
+  company: string;
+  role: string;
+  email: string;
+  phone: string;
+  source?: string;
+  source_type?: "SEC_8K" | "NEWS" | "DEMO" | "LINKEDIN" | "PARTNER";
+  accession_number?: string;
+  source_url?: string;
+  secondary_url?: string;
+  topic: string;
+  status: string;
+  is_primary_target?: boolean;
+  questions?: string[];
+}
 
-// Phase → { sheetId, gid, label } mapping for auto-switching
-const PHASE_SHEET_MAP: Record<string, { sheetId: string; gid: string; label: string }> = {
-  IDLE:             { sheetId: SHEET_DILIGENCE, gid: "0",          label: "DILIGENCE DOSSIER" },
-  SYNCING:          { sheetId: SHEET_DILIGENCE, gid: "0",          label: "DILIGENCE DOSSIER" },
-  DILIGENCE:        { sheetId: SHEET_DILIGENCE, gid: "0",          label: "DILIGENCE DOSSIER" },
-  GRAPH_BUILD:      { sheetId: SHEET_DILIGENCE, gid: "0",          label: "DILIGENCE DOSSIER" },
-  ON_CALL:          { sheetId: SHEET_DILIGENCE, gid: "0",          label: "DILIGENCE DOSSIER" },
-  PROCESSING_CALL:  { sheetId: SHEET_PIPELINE,  gid: GID_PIPELINE, label: "PIPELINE QUEUE" },
-  OUTREACH:         { sheetId: SHEET_PIPELINE,  gid: GID_PIPELINE, label: "PIPELINE QUEUE" },
-  HANDOFF:          { sheetId: SHEET_PIPELINE,  gid: GID_PIPELINE, label: "PIPELINE QUEUE" },
-  DEBATING:         { sheetId: SHEET_PIPELINE,  gid: GID_LEADS,    label: "LEADS DATABASE" },
-  TRADING:          { sheetId: SHEET_PIPELINE,  gid: GID_LEADS,    label: "LEADS DATABASE" },
-  DONE:             { sheetId: SHEET_PIPELINE,  gid: GID_LEADS,    label: "LEADS DATABASE" },
-};
+interface AnalystPerspective {
+  analyst_id: string;
+  analyst_name: string;
+  signal: string;
+  conviction: number;
+  thesis: string;
+  key_metric: string;
+}
 
-export default function CommandCenter() {
-  const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [currentPhase, setCurrentPhase] = useState<string>("IDLE");
-  const [currentScreen, setCurrentScreen] = useState<string>("DOSSIER");
+interface DiligenceBrief {
+  ticker: string;
+  company_name: string;
+  date: string;
+  organization: string;
+  recommendation: string;
+  conviction_score: string;
+  current_price: string;
+  target_price: string;
+  implied_upside: string;
+  financial_snapshot: Record<string, string>;
+  executive_summary: string;
+  bull_points: string[];
+  bear_points: string[];
+  primary_diligence_takeaways: string;
+  devils_advocate_stop_out: string;
+  upcoming_catalysts: string[];
+  citations: Citation[];
+  md_path?: string;
+  docx_path?: string;
+}
+
+function nowTimeStr() {
+  const d = new Date();
+  return d.toTimeString().slice(0, 8);
+}
+
+function stripEmoji(text: string): string {
+  return text
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export default function DiligenceTerminal() {
+  const [liveClock, setLiveClock] = useState<string>("--:--:--");
+  const [activeScreen, setActiveScreen] = useState<StageScreen>("STAGE_1");
+  const [publicSubTab, setPublicSubTab] = useState<PublicSubTab>("FUNDAMENTALS");
+
+  const [tickerInput, setTickerInput] = useState<string>("");
   const [activeTicker, setActiveTicker] = useState<string>("");
-  const [currentGid, setCurrentGid] = useState<string>("0");
-  const [currentSheetId, setCurrentSheetId] = useState<string>(SHEET_DILIGENCE);
-  const [currentSheetLabel, setCurrentSheetLabel] = useState<string>("DILIGENCE DOSSIER");
-  const [isLaunching, setIsLaunching] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [gidLocked, setGidLocked] = useState(false);
-  const [targetInput, setTargetInput] = useState("");
-  const [activeProjectId, setActiveProjectId] = useState<string>("");
-  const [activeSimId, setActiveSimId] = useState<string>("");
+  const [companyName, setCompanyName] = useState<string>("");
+
+  // Stage statuses
+  const [stage1Status, setStage1Status] = useState<StageStatus>("Not started");
+  const [stage2Status, setStage2Status] = useState<StageStatus>("Not started");
+  const [stage3Status, setStage3Status] = useState<StageStatus>("Not started");
+  const [stage4Status, setStage4Status] = useState<StageStatus>("Not started");
+
+  const [stage1Elapsed, setStage1Elapsed] = useState<number>(0);
+  const [stage3Elapsed, setStage3Elapsed] = useState<number>(0);
+  const [stageError, setStageError] = useState<{ source: string; message: string; next_step: string } | null>(null);
+
+  // Stage 1 data
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [publicFinancials, setPublicFinancials] = useState<any>(null);
+  const [publicEarnings, setPublicEarnings] = useState<any>(null);
+
+  // Stage 2 data
+  const [demoPhone, setDemoPhone] = useState<string>("+16462625452");
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [activeCallLead, setActiveCallLead] = useState<Lead | null>(null);
+  const [callStatus, setCallStatus] = useState<"IDLE" | "DIALING" | "TALKING" | "COMPLETED">("IDLE");
+  const [callDuration, setCallDuration] = useState<number>(0);
+  const [voiceTranscript, setVoiceTranscript] = useState<{ summary: string; transcript: string } | null>(null);
+  const [isSummarizing, setIsSummarizing] = useState<boolean>(false);
+  const [isDiscoveringMore, setIsDiscoveringMore] = useState<boolean>(false);
+  const [stage2Skipped, setStage2Skipped] = useState<boolean>(false);
+
+  // Stage 3 & 4 data
+  const [debateResult, setDebateResult] = useState<any>(null);
+  const [debateAgents, setDebateAgents] = useState<{
+    analyst_id: string;
+    analyst_name: string;
+    signal: string;
+    conviction: number;
+    thesis: string;
+    key_metric?: string;
+  }[]>([]);
+  const [debateSummary, setDebateSummary] = useState<{
+    action?: string;
+    overall_conviction?: number;
+    bull_votes?: number;
+    bear_votes?: number;
+    neutral_votes?: number;
+    adversarial_rebuttal?: string;
+    executive_verdict?: string;
+    council_perspectives?: any[];
+  } | null>(null);
+  const [debateFeed, setDebateFeed] = useState<{
+    id: string;
+    round: string;
+    analyst_id: string;
+    analyst_name: string;
+    signal: string;
+    conviction: number;
+    thesis: string;
+    key_metric?: string;
+    reply_to?: string;
+  }[]>([]);
+  const [brief, setBrief] = useState<DiligenceBrief | null>(null);
+  const [copied, setCopied] = useState<boolean>(false);
 
   const terminalRef = useRef<HTMLDivElement>(null);
+  const debateFloorRef = useRef<HTMLDivElement>(null);
 
-  // --- Live Status Bridge ---
+  // Live clock in TopBar
   useEffect(() => {
-    // Add a small delay to ensure bridge is up
-    const timer = setTimeout(() => {
-      const eventSource = new EventSource("http://localhost:8000/events");
-
-    eventSource.onmessage = (event) => {
-      const payload = JSON.parse(event.data);
-
-      if (payload.event === "log") {
-        setLogs(prev => {
-          const logData = payload.data;
-          
-          // --- In-Place Terminal Updates for [AGENTS] ---
-          // Detects if the log is a progress update (🔄) or completion (✅)
-          const isAgentLog = logData.includes("[AGENTS]");
-          const isProgress = logData.includes("🔄");
-          const isDone = logData.includes("✅");
-
-          if (isAgentLog && (isProgress || isDone)) {
-            // Extract the identifier (e.g., "Technical Analyst [FLY]")
-            const keyMatch = logData.match(/\[AGENTS\] (?:🔄|✅) ([^:]+):?|\[AGENTS\] ✅ ([^\[]+) (\[[^\]]+\])/);
-            if (keyMatch) {
-              const agentKey = keyMatch[1] || `${keyMatch[2].trim()} ${keyMatch[3]}`;
-              // Look for the last 'in-progress' log for this agent
-              const existingIndex = prev.findLastIndex(l => 
-                l.data.includes("[AGENTS]") && 
-                l.data.includes(agentKey) &&
-                (l.data.includes("🔄") || l.data.includes("✅"))
-              );
-
-              if (existingIndex !== -1) {
-                const newLogs = [...prev];
-                // Replace the line with the new update
-                newLogs[existingIndex] = { id: prev[existingIndex].id, data: logData };
-                return newLogs;
-              }
-            }
-          }
-
-          return [...prev.slice(-100), { id: crypto.randomUUID(), data: logData }];
-        });
-      }
-      else if (payload.event === "signal") {
-        const signal = payload.data;
-
-        if (signal.type === "PHASE_CHANGE") {
-          const phase = signal.phase || "IDLE";
-          setCurrentPhase(phase);
-          // Auto-switch sheet + gid + label based on phase
-          const mapped = PHASE_SHEET_MAP[phase];
-          if (mapped) {
-            setCurrentSheetId(mapped.sheetId);
-            setCurrentGid(mapped.gid);
-            setCurrentSheetLabel(mapped.label);
-          // Return to DOSSIER for non-simulation phases (Stay on MiroFish if DONE to allow report viewing)
-          if (!["SIMULATING", "UPLOADING", "DONE"].includes(phase)) {
-            setCurrentScreen("DOSSIER");
-              setIsSyncing(true);
-              setTimeout(() => setIsSyncing(false), 700);
-            }
-          }
-        }
-        else if (signal.type === "LOCK_VIEW") {
-          if (signal.sheet_id) setCurrentSheetId(signal.sheet_id);
-          if (signal.gid) {
-            setCurrentGid(signal.gid);
-            // Infer label from gid if not provided
-            const inferredLabel = signal.label ||
-              (signal.gid === GID_LEADS ? "LEADS DATABASE" :
-               signal.gid === GID_PIPELINE ? "PIPELINE QUEUE" : "DILIGENCE DOSSIER");
-            setCurrentSheetLabel(inferredLabel);
-          }
-          setGidLocked(true);
-          setActiveTicker(signal.ticker || "SCANNING");
-          setCurrentScreen("DOSSIER");
-          setIsSyncing(true);
-          setTimeout(() => setIsSyncing(false), 800);
-        }
-        else if (signal.type === "UNLOCK_VIEW") {
-          setGidLocked(false);
-          if (signal.sheet_id) setCurrentSheetId(signal.sheet_id);
-          if (signal.gid) {
-            setCurrentGid(signal.gid);
-            const inferredLabel = signal.label ||
-              (signal.gid === GID_LEADS ? "LEADS DATABASE" :
-               signal.gid === GID_PIPELINE ? "PIPELINE QUEUE" : "DILIGENCE DOSSIER");
-            setCurrentSheetLabel(inferredLabel);
-          }
-          setCurrentScreen("DOSSIER");
-          setIsSyncing(true);
-          setTimeout(() => setIsSyncing(false), 800);
-        }
-        else if (signal.type === "TAB_FOCUS") {
-          setActiveTicker(signal.ticker || "");
-          if (!gidLocked) {
-            setIsSyncing(true);
-            if (signal.sheet_id) setCurrentSheetId(signal.sheet_id);
-            if (signal.gid) {
-              setCurrentGid(signal.gid);
-              // Infer label from gid — TAB_FOCUS from diligence doesn't send a label
-              if (!signal.label) {
-                if (signal.gid === GID_LEADS) setCurrentSheetLabel("LEADS DATABASE");
-                else if (signal.gid === GID_PIPELINE) setCurrentSheetLabel("PIPELINE QUEUE");
-                else setCurrentSheetLabel("DILIGENCE DOSSIER");
-              } else {
-                setCurrentSheetLabel(signal.label);
-              }
-            }
-            setTimeout(() => setIsSyncing(false), 800);
-          }
-        }
-        else if (signal.type === "SCREEN_SWITCH") {
-          if (signal.screen === "MIROFISH") {
-            setActiveProjectId("");
-            setActiveSimId("");
-            setCurrentScreen("MIROFISH");
-          } else if (signal.screen === "DOSSIER") {
-            setCurrentScreen("DOSSIER");
-          } else if (signal.screen === "PIPELINE_QUEUE") {
-            setCurrentSheetId(SHEET_PIPELINE);
-            setCurrentGid(GID_PIPELINE);
-            setCurrentSheetLabel("PIPELINE QUEUE");
-            setCurrentScreen("DOSSIER");
-            setIsSyncing(true);
-            setTimeout(() => setIsSyncing(false), 700);
-          } else if (signal.screen === "LEADS") {
-            setCurrentSheetId(SHEET_PIPELINE);
-            setCurrentGid(GID_LEADS);
-            setCurrentSheetLabel("LEADS DATABASE");
-            setCurrentScreen("DOSSIER");
-            setIsSyncing(true);
-            setTimeout(() => setIsSyncing(false), 700);
-          }
-        }
-        else if (signal.type === "MIROFISH_LIVE") {
-          // Stage 3: graph ready — load the iframe. Never include simId in src
-          // (changing src causes a full reload and double-tweet problem).
-          if (signal.project_id) setActiveProjectId(signal.project_id);
-          // Pass maxRounds=10 to the initial load
-          setCurrentScreen("MIROFISH");
-        }
-        else if (signal.type === "MIROFISH_SIM_READY") {
-          // Stage 4: simulation prepared — pass simId into the already-loaded iframe
-          // via postMessage so src stays frozen and Vue app never remounts.
-          if (signal.simulation_id) {
-            setActiveSimId(signal.simulation_id);
-            const iframe = document.querySelector('iframe[title="MiroFish Live Simulation"]') as HTMLIFrameElement;
-            if (iframe?.contentWindow) {
-              iframe.contentWindow.postMessage(
-                { 
-                  type: "MIROFISH_SIM_READY", 
-                  simId: signal.simulation_id,
-                  maxRounds: signal.max_rounds || 10 
-                },
-                "http://localhost:3001"
-              );
-            }
-          }
-        }
-        else if (signal.type === "SHEET_SWITCH") {
-          setIsSyncing(true);
-          if (signal.sheet_id) setCurrentSheetId(signal.sheet_id);
-          if (signal.gid) setCurrentGid(signal.gid);
-          if (signal.label) setCurrentSheetLabel(signal.label);
-          setTimeout(() => setIsSyncing(false), 800);
-        }
-        else if (signal.type === "PIPELINE_UPDATE") {
-          // No auto-Gmail — user shows it manually during demo
-        }
-        else if (signal.type === "BROWSER_OPEN") {
-          if (signal.url) window.open(signal.url, "_blank");
-        }
-      }
-    };
-
-      eventSource.onerror = (err) => {
-        console.error("EventSource failed connecting to bridge:", err);
-      };
-
-      return () => {
-        eventSource.close();
-      };
-    }, 500);
-
-    return () => clearTimeout(timer);
+    setLiveClock(nowTimeStr());
+    const id = setInterval(() => setLiveClock(nowTimeStr()), 1000);
+    return () => clearInterval(id);
   }, []);
 
-  // Auto-scroll terminal
+  // Stage 1 elapsed timer
+  useEffect(() => {
+    if (stage1Status !== "Running") return;
+    const id = setInterval(() => setStage1Elapsed((p) => p + 1), 1000);
+    return () => clearInterval(id);
+  }, [stage1Status]);
+
+  // Stage 3 elapsed timer
+  useEffect(() => {
+    if (stage3Status !== "Running") return;
+    const id = setInterval(() => setStage3Elapsed((p) => p + 1), 1000);
+    return () => clearInterval(id);
+  }, [stage3Status]);
+
+  // Call duration timer
+  useEffect(() => {
+    if (callStatus !== "TALKING") return;
+    const id = setInterval(() => setCallDuration((p) => p + 1), 1000);
+    return () => clearInterval(id);
+  }, [callStatus]);
+
+  // Auto-scroll telemetry
   useEffect(() => {
     if (terminalRef.current) {
       terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
     }
   }, [logs]);
 
-  const launchWorkflow = async () => {
-    setIsLaunching(true);
-    const tickerToLaunch = targetInput.trim().toUpperCase();
-    setLogs([]);
-    
-    // Dynamic Log Utility
-    const addInstitutionalLog = (msg: string) => {
-      setLogs(prev => [...prev, { id: crypto.randomUUID(), data: `[SYSTEM] ${msg}` }]);
-    };
-
-    setTargetInput(""); // Clear input immediately for a clean UX
-
-    addInstitutionalLog("Connecting to Strategic Audit Pipeline...");
-
-    try {
-      await fetch("http://localhost:8000/launch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ticker: tickerToLaunch || null })
-      });
-    } catch (err) {
-      console.error("Launch failed:", err);
-      addInstitutionalLog("CRITICAL: Failed to establish secure uplink.");
+  // Auto-scroll live debate floor
+  useEffect(() => {
+    if (debateFloorRef.current) {
+      debateFloorRef.current.scrollTop = debateFloorRef.current.scrollHeight;
     }
-    setIsLaunching(false);
+  }, [debateFeed]);
+
+  const appendLog = (msg: string, isError = false) => {
+    const clean = stripEmoji(msg);
+    if (!clean) return;
+    setLogs((prev) => [...prev.slice(-150), { id: crypto.randomUUID(), time: nowTimeStr(), data: clean, isError }]);
   };
 
+  // SSE Listener
+  useEffect(() => {
+    const eventSource = new EventSource(`${API_BASE}/events`);
+
+    eventSource.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (payload.event === "log") {
+          const text = String(payload.data || "");
+          appendLog(text, text.includes("[ERROR]") || text.includes("ERROR:"));
+        } else if (payload.event === "signal") {
+          const sig = payload.data;
+          if (sig.type === "PHASE_CHANGE") {
+            if (sig.phase === "RESEARCHING") setStage1Status("Running");
+            if (sig.phase === "PUBLIC_COMPLETE") setStage1Status("Done");
+            if (sig.phase === "FAILED") setStage1Status("Failed");
+            if (sig.phase === "DEBATING") setStage3Status("Running");
+            if (sig.phase === "DONE") {
+              setStage3Status("Done");
+              setStage4Status("Done");
+            }
+          }
+          if (sig.type === "STAGE_ERROR") {
+            setStage1Status("Failed");
+            setStageError({
+              source: sig.source || "Backend Pipeline",
+              message: sig.message || "Stage 1 failed.",
+              next_step: sig.next_step || "Click Retry Stage 1."
+            });
+          }
+          if (sig.type === "PUBLIC_FINANCIALS_READY" && sig.financials) {
+            setPublicFinancials(sig.financials);
+            if (sig.financials.company_name) setCompanyName(sig.financials.company_name);
+          }
+          if (sig.type === "PUBLIC_EARNINGS_READY" && sig.earnings) {
+            setPublicEarnings(sig.earnings);
+          }
+          if (sig.type === "LEADS_READY" && sig.leads) {
+            setLeads(sig.leads);
+          }
+          if (sig.type === "CALL_STATUS") {
+            if (sig.status === "IN_PROGRESS") {
+              setCallStatus("TALKING");
+              setStage2Status("Running");
+            } else if (sig.status === "COMPLETED") {
+              setCallStatus("COMPLETED");
+              setStage2Status("Done");
+              if (sig.transcript) {
+                setVoiceTranscript({
+                  summary: sig.summary || "Primary diligence call completed.",
+                  transcript: sig.transcript
+                });
+              }
+            }
+          }
+          if (sig.type === "DEBATE_AGENT_READY" && sig.agent) {
+            setDebateAgents((prev) => {
+              const filtered = prev.filter((a) => a.analyst_id !== sig.agent.analyst_id);
+              return [...filtered, sig.agent];
+            });
+            setDebateFeed((prev) => [
+              ...prev,
+              {
+                id: `${sig.round || "R1"}-${sig.agent.analyst_id}-${prev.length}`,
+                round: sig.round || "R1",
+                ...sig.agent,
+              },
+            ]);
+          }
+          if (sig.type === "DEBATE_MESSAGE" && sig.message) {
+            setDebateFeed((prev) => [
+              ...prev,
+              {
+                id: `${sig.round || "R2"}-${sig.message.analyst_id}-${prev.length}`,
+                round: sig.round || "R2",
+                ...sig.message,
+              },
+            ]);
+          }
+          if (sig.type === "DEBATE_REBUTTAL_READY" && sig.debate) {
+            setDebateSummary(sig.debate);
+            if (Array.isArray(sig.debate.council_perspectives)) {
+              setDebateAgents(sig.debate.council_perspectives);
+            }
+          }
+          if (sig.type === "DILIGENCE_BRIEF_READY" && sig.brief) {
+            setBrief(sig.brief);
+            setStage3Status("Done");
+            setStage4Status("Done");
+          }
+        }
+      } catch {
+        // ignore parse errors
+      }
+    };
+
+    return () => eventSource.close();
+  }, []);
+
+  // Launch Stage 1
+  const handleStartDiligence = async () => {
+    const sym = tickerInput.trim().toUpperCase();
+    if (!sym) {
+      appendLog("Enter a ticker symbol before clicking Start Diligence.", true);
+      return;
+    }
+    setTickerInput(sym);
+    setActiveTicker(sym);
+    setCompanyName(sym);
+    setActiveScreen("STAGE_1");
+    setStage1Status("Running");
+    setStage2Status("Not started");
+    setStage3Status("Not started");
+    setStage4Status("Not started");
+    setStage1Elapsed(0);
+    setStageError(null);
+    setPublicFinancials(null);
+    setPublicEarnings(null);
+    setLeads([]);
+    setVoiceTranscript(null);
+    setCallStatus("IDLE");
+    setStage2Skipped(false);
+    setDebateResult(null);
+    setDebateAgents([]);
+    setDebateSummary(null);
+    setDebateFeed([]);
+    setBrief(null);
+    setLogs([]);
+
+    appendLog(`Stage 1 started for ${sym} — connecting to ${API_BASE}/launch`);
+    try {
+      const res = await fetch(`${API_BASE}/launch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticker: sym }),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} from ${API_BASE}/launch`);
+      }
+    } catch (err: any) {
+      const msg = err?.message || "Could not reach backend API Bridge at 127.0.0.1:8000";
+      setStage1Status("Failed");
+      setStageError({
+        source: "Backend API Bridge (127.0.0.1:8000)",
+        message: msg,
+        next_step: "Verify api_bridge.py is running on port 8000 and click Retry Stage 1."
+      });
+      appendLog(`ERROR: ${msg}`, true);
+    }
+  };
+
+  const handleReset = () => {
+    setTickerInput("");
+    setActiveTicker("");
+    setCompanyName("");
+    setActiveScreen("STAGE_1");
+    setStage1Status("Not started");
+    setStage2Status("Not started");
+    setStage3Status("Not started");
+    setStage4Status("Not started");
+    setStage1Elapsed(0);
+    setStage3Elapsed(0);
+    setStageError(null);
+    setPublicFinancials(null);
+    setPublicEarnings(null);
+    setLeads([]);
+    setVoiceTranscript(null);
+    setCallStatus("IDLE");
+    setStage2Skipped(false);
+    setDebateResult(null);
+    setDebateAgents([]);
+    setDebateSummary(null);
+    setDebateFeed([]);
+    setBrief(null);
+    setLogs([]);
+  };
+
+  // Stage 2 handlers
+  const handleProceedToPrimary = async () => {
+    setActiveScreen("STAGE_2");
+    if (leads.length === 0) {
+      try {
+        const res = await fetch(`${API_BASE}/api/leads/${activeTicker}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.leads) setLeads(data.leads);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleCallExpert = async (lead: Lead) => {
+    const targetNumber = demoPhone.trim() || "+16462625452";
+    setActiveCallLead({ ...lead, phone: targetNumber });
+    setCallStatus("DIALING");
+    setStage2Status("Running");
+    setCallDuration(0);
+    appendLog(`Dialing NYU demo speakerphone (${targetNumber}) for ${lead.name}...`);
+
+    try {
+      const res = await fetch(`${API_BASE}/api/call`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ticker: activeTicker,
+          phone_number: targetNumber,
+          lead_name: lead.name,
+          company: lead.company
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.status === "CALL_TRIGGERED") {
+        setCallStatus("TALKING");
+        appendLog(`Vapi Call ID ${data.call_id || "active"} connected to ${lead.name}.`);
+      } else {
+        setCallStatus("IDLE");
+        setStage2Status("Failed");
+        appendLog(`ERROR: Call failed — ${data.error || "Check VAPI_API_KEY"}`, true);
+      }
+    } catch (err: any) {
+      setCallStatus("IDLE");
+      setStage2Status("Failed");
+      appendLog(`ERROR: Call request failed — ${err?.message || err}`, true);
+    }
+  };
+
+  const handleSyncTranscript = async () => {
+    setCallStatus("COMPLETED");
+    setStage2Status("Done");
+    try {
+      const res = await fetch(`${API_BASE}/api/diligence-transcript/${activeTicker}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.transcript && data.transcript !== "Transcript not available.") {
+          setVoiceTranscript({
+            summary: data.summary || "Primary diligence call completed.",
+            transcript: data.transcript
+          });
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSummarizeTranscript = async () => {
+    if (!voiceTranscript?.transcript) return;
+    setIsSummarizing(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/summarize-transcript`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticker: activeTicker, transcript: voiceTranscript.transcript })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.summary) {
+          setVoiceTranscript((prev) => (prev ? { ...prev, summary: data.summary } : null));
+        }
+      }
+    } catch {
+      // ignore
+    }
+    setIsSummarizing(false);
+  };
+
+  const handleDiscoverMore = async () => {
+    setIsDiscoveringMore(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/discover-more-leads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticker: activeTicker, existing_names: leads.map((l) => l.name) })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.leads && data.leads.length > 0) {
+          setLeads((prev) => [...prev, ...data.leads]);
+          appendLog(`Discovered ${data.leads.length} additional real leads for ${activeTicker}.`);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    setIsDiscoveringMore(false);
+  };
+
+  const handleSkipCallProceed = () => {
+    setStage2Skipped(true);
+    setStage2Status("Done");
+    setActiveScreen("STAGE_3");
+  };
+
+  // Stage 3: Run Debate
+  const handleRunDebate = async () => {
+    setStage3Status("Running");
+    setStage3Elapsed(0);
+    setDebateAgents([]);
+    setDebateSummary(null);
+    setDebateFeed([]);
+    appendLog(`Stage 3 started: 5-Agent Adversarial Debate Council for ${activeTicker}...`);
+    try {
+      const res = await fetch(`${API_BASE}/api/proceed-debate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticker: activeTicker })
+      });
+      const data = await res.json();
+      if (res.ok && data.brief) {
+        setBrief(data.brief);
+        setDebateResult(data.brief);
+        setStage3Status("Done");
+        setStage4Status("Done");
+        appendLog(`Stage 3 & 4 Done: ${data.brief.recommendation} (${data.brief.conviction_score})`);
+      } else {
+        setStage3Status("Failed");
+        appendLog(`ERROR: Debate failed — ${data.error || "Unknown error"}`, true);
+      }
+    } catch (err: any) {
+      setStage3Status("Failed");
+      appendLog(`ERROR: Debate request failed — ${err?.message || err}`, true);
+    }
+  };
+
+  // Stage 4: Export helpers
+  const buildMarkdownText = () => {
+    if (!brief) return "";
+    return [
+      `# ${brief.company_name} (${brief.ticker}) — 1-Page Diligence Brief`,
+      `Date: ${brief.date} | Organization: ${brief.organization}`,
+      `Verdict: ${brief.recommendation} | Conviction: ${brief.conviction_score} | Target: ${brief.target_price} (${brief.implied_upside})`,
+      ``,
+      `## Executive Summary`,
+      brief.executive_summary,
+      ``,
+      `## Bull Case`,
+      ...(brief.bull_points || []).map((p) => `- ${p}`),
+      ``,
+      `## Bear Case`,
+      ...(brief.bear_points || []).map((p) => `- ${p}`),
+      ``,
+      `## Primary Diligence`,
+      brief.primary_diligence_takeaways,
+      ``,
+      `## Stop-Out Criterion`,
+      brief.devils_advocate_stop_out,
+      ``,
+      `## Citations`,
+      ...(brief.citations || []).map((c) => `[${c.id}] (${c.type}) ${c.source}`),
+    ].join("\n");
+  };
+
+  const handleDownloadMd = () => {
+    if (!brief) return;
+    const blob = new Blob([buildMarkdownText()], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${brief.ticker}_1Page_Diligence_Brief.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadDocx = () => {
+    if (!brief) return;
+    const blob = new Blob([buildMarkdownText()], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${brief.ticker}_1Page_Diligence_Brief.docx`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyBrief = () => {
+    if (!brief) return;
+    navigator.clipboard.writeText(buildMarkdownText());
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const formatTimer = (sec: number) => {
+    const m = Math.floor(sec / 60).toString().padStart(2, "0");
+    const s = (sec % 60).toString().padStart(2, "0");
+    return `${m}:${s}`;
+  };
+
+  const zVal = publicFinancials?.altman_z;
+  const zZone: "Safe" | "Grey" | "Distress" | null =
+    zVal !== undefined && zVal !== null
+      ? zVal > 2.99
+        ? "Safe"
+        : zVal >= 1.81
+        ? "Grey"
+        : "Distress"
+      : null;
+
+  const yahooUrl = publicFinancials?.yahoo_url || `https://finance.yahoo.com/quote/${activeTicker}`;
+  const secUrl = publicFinancials?.sec_url || `https://www.sec.gov/edgar/browse/?CIK=${activeTicker}`;
+  const fetchDate = publicFinancials?.fetched_at || "Dec 1, 2026";
+
+  const convictionPct = (brief?.conviction_score || "82/100").split("/")[0].replace("%", "");
+
+  // Stepper config
+  const steps: { id: StageScreen; num: number; name: string; status: StageStatus; elapsed?: number; locked: boolean }[] = [
+    { id: "STAGE_1", num: 1, name: "Public Intelligence", status: stage1Status, elapsed: stage1Elapsed, locked: false },
+    { id: "STAGE_2", num: 2, name: "Primary Diligence Call", status: stage2Status, elapsed: callDuration, locked: stage1Status !== "Done" },
+    { id: "STAGE_3", num: 3, name: "Adversarial Debate", status: stage3Status, elapsed: stage3Elapsed, locked: stage1Status !== "Done" || (stage2Status !== "Done" && !stage2Skipped) },
+    { id: "STAGE_4", num: 4, name: "1-Page Brief Ready", status: stage4Status, locked: stage3Status !== "Done" },
+  ];
+
+  // Analyst cards fallback display structure
+  const analystCards: {
+    name: string;
+    icon: "Calculator" | "Lightbulb" | "Users" | "TrendingUp" | "Scale";
+    stance: "BULL" | "BEAR" | "NEUTRAL";
+    conviction: number;
+    argument: string;
+  }[] = brief
+    ? [
+        {
+          name: "Valuation & Capital Structure Lead",
+          icon: "Calculator",
+          stance: brief.recommendation.includes("BUY") ? "BULL" : "BEAR",
+          conviction: 84,
+          argument: `P/E ${publicFinancials?.pe_ratio ?? "N/A"}x and EV/EBITDA ${publicFinancials?.ev_ebitda ?? "N/A"}x evaluated against ROIC ${publicFinancials?.roic_pct ?? "N/A"}% and Altman Z ${publicFinancials?.altman_z ?? "N/A"}.`
+        },
+        {
+          name: "Disruptive Innovation & Architecture Lead",
+          icon: "Lightbulb",
+          stance: "BULL",
+          conviction: 92,
+          argument: brief.bull_points?.[0] || "Architecture moat and multi-quarter backlog support durable revenue expansion."
+        },
+        {
+          name: "Institutional Positioning & Sentiment Lead",
+          icon: "Users",
+          stance: "BULL",
+          conviction: 80,
+          argument: brief.bull_points?.[1] || `Multi-quarter earnings trajectory indicates ${publicEarnings?.overall_sentiment || "constructive"} institutional momentum.`
+        },
+        {
+          name: "Technical Momentum & Market Structure Lead",
+          icon: "TrendingUp",
+          stance: "BULL",
+          conviction: 76,
+          argument: brief.bull_points?.[2] || "Balance sheet liquidity and free cash flow generation underpin institutional accumulation."
+        },
+        {
+          name: "Deep Value & Devil's Advocate",
+          icon: "Scale",
+          stance: "BEAR",
+          conviction: 78,
+          argument: brief.bear_points?.[1] || brief.devils_advocate_stop_out || "Concentration and execution risks challenge consensus margin assumptions."
+        }
+      ]
+    : [];
+
   return (
-    <main className="flex h-screen w-full flex-col overflow-hidden bg-[#131313] text-[#e5e2e1] selection:bg-[#b90040]/30 selection:text-white">
+    <div className="min-h-screen w-full bg-[#000000] text-[#E8E8E8] flex flex-col justify-between overflow-x-hidden">
+      {/* OpenTerminal TopBar */}
+      <TopBar activeTicker={activeTicker} companyName={companyName} />
 
-      {/* Institutional Top Bar (Professional & High-Fidelity) */}
-      <nav className="flex items-center justify-between bg-[#0A0A0B] px-12 h-[90px] relative z-50 border-b border-[#b90040]/10 shadow-2xl">
-        <div className="flex items-center gap-12">
-          {/* Brand Monolith - Tessera Capital Logo */}
-          <div className="flex items-center gap-6">
-            <div className="grid grid-cols-2 gap-1 w-8 h-8">
-               <div className="w-full h-full bg-[#b90040]" />
-               <div className="w-full h-full bg-[#d67b97]" />
-               <div className="w-full h-full bg-[#d67b97]" />
-               <div className="w-full h-full bg-[#b90040]" />
-            </div>
-            <div className="flex flex-col">
-              <span className="font-display font-black text-2xl tracking-[-0.02em] text-[#b90040] leading-none">TESSERA CAPITAL</span>
-              <span className="text-[10px] font-display font-bold tracking-[0.4em] text-slate-600 uppercase mt-1">Strategic Audit Terminal</span>
-            </div>
-          </div>
+      {/* STAGE STEPPER (56px, #0B0F0B, border-bottom 1px #1E2A1E) */}
+      <nav className="h-[56px] bg-[#0B0F0B] border-b border-[#1E2A1E] px-4 flex items-center justify-between shrink-0">
+        {steps.map((st, idx) => {
+          const isSelected = activeScreen === st.id;
+          const squareCls =
+            st.status === "Running"
+              ? "bg-[#37F712] text-[#000000] border-[#37F712]"
+              : st.status === "Done"
+              ? "bg-[#00E676] text-[#000000] border-[#00E676]"
+              : st.status === "Failed"
+              ? "bg-[#FF3333] text-[#000000] border-[#FF3333]"
+              : "bg-transparent text-[#A8A29E] border-[#1E2A1E]";
 
-          {/* Real Contextual Metadata */}
-          <div className="hidden xl:flex items-center gap-8 px-8 h-12 bg-black border border-[#b90040]/10">
-            <div className="flex flex-col">
-              <span className="text-[7px] font-display font-bold text-slate-700 tracking-[0.3em] uppercase mb-0.5">ACTIVE TICKER</span>
-              <span className={`text-[13px] font-mono font-bold tracking-widest ${activeTicker ? 'text-[#b90040]' : 'text-slate-800'}`}>
-                {activeTicker || "NONE"}
-              </span>
-            </div>
-            <div className="h-6 w-[1px] bg-[#b90040]/10" />
-            <div className="flex flex-col">
-              <span className="text-[7px] font-display font-bold text-slate-700 tracking-[0.3em] uppercase mb-0.5">PIPELINE PHASE</span>
-              <span className="text-[13px] font-mono font-bold text-slate-500 tracking-widest uppercase">{currentPhase}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Master Action Group */}
-        <div className="flex items-center gap-6">
-          <input
-            type="text"
-            placeholder="ENTER TICKER"
-            value={targetInput}
-            onChange={(e) => setTargetInput(e.target.value)}
-            disabled={isLaunching || (currentPhase !== "IDLE" && currentPhase !== "DONE")}
-            style={{
-              paddingLeft: '16px',
-              paddingRight: '16px',
-              height: '44px',
-              width: '256px',
-              backgroundColor: '#000000',
-              border: '1px solid rgba(185, 0, 64, 0.3)',
-              color: '#ffffff',
-              fontFamily: 'monospace',
-              fontSize: '12px',
-              fontWeight: 'bold',
-              borderRadius: '2px',
-              letterSpacing: '0.15em',
-              outline: 'none',
-              textTransform: 'uppercase',
-            }}
-            className="hover:border-[#b90040]/70 focus:border-[#b90040] focus:shadow-[0_0_15px_rgba(185,0,64,0.1)] transition-all placeholder:text-slate-700 disabled:opacity-50"
-          />
-          <button
-            onClick={launchWorkflow}
-            disabled={isLaunching || (currentPhase !== "IDLE" && currentPhase !== "DONE")}
-            className="px-8 h-[44px] bg-[#b90040] hover:bg-[#d6004a] text-white text-[12px] font-black tracking-[0.1em] rounded-sm transition-all shadow-[0_0_25px_rgba(185,0,64,0.15)] disabled:bg-[#1A1A1C] disabled:text-slate-800 uppercase"
-          >
-            {isLaunching ? "EXECUTING..." : "Initiate Swarm"}
-          </button>
-        </div>
-      </nav>
-
-      {/* Primary Layout Area */}
-      <div className="flex flex-1 overflow-hidden px-8 pt-4 pb-12 gap-8 bg-[#050505]">
-
-        {/* LEFT (75%): DYNAMIC SHEET PANEL */}
-        <section className="flex-[3] flex flex-col bg-black relative overflow-hidden group rounded-sm border border-[#b90040]/10 shadow-2xl">
-          {/* Section Header — dynamically labelled */}
-          <div className="px-8 py-5 flex items-center justify-between border-b border-[#b90040]/5">
-            <div className="flex items-center gap-4">
-              {/* View indicator dot — color-coded by sheet */}
-              <div className={`w-1.5 h-1.5 rounded-full ${
-                currentSheetLabel === "PIPELINE QUEUE" ? "bg-amber-500" :
-                currentSheetLabel === "LEADS DATABASE" ? "bg-emerald-600" :
-                "bg-[#b90040]"
-              } ${isSyncing ? "animate-ping" : ""}`} />
-              <span className={`text-[10px] font-display font-black tracking-[0.3em] uppercase ${
-                currentSheetLabel === "PIPELINE QUEUE" ? "text-amber-700" :
-                currentSheetLabel === "LEADS DATABASE" ? "text-emerald-800" :
-                "text-slate-700"
-              }`}>
-                {currentSheetLabel}
-              </span>
-              <div className={`h-[1px] w-12 ${
-                currentSheetLabel === "PIPELINE QUEUE" ? "bg-amber-500/20" :
-                currentSheetLabel === "LEADS DATABASE" ? "bg-emerald-600/20" :
-                "bg-[#b90040]/10"
-              }`} />
-            </div>
-
-            {/* Right-side status badge */}
-            {activeTicker && currentScreen === "DOSSIER" && (
-              <div className={`flex items-center gap-3 py-1 px-3 rounded-sm border ${
-                currentSheetLabel === "PIPELINE QUEUE"
-                  ? "bg-amber-500/5 border-amber-500/20"
-                  : currentSheetLabel === "LEADS DATABASE"
-                  ? "bg-emerald-600/5 border-emerald-600/20"
-                  : "bg-[#b90040]/5 border-[#b90040]/10"
-              }`}>
-                <div className={`w-1.5 h-1.5 rounded-full animate-pulse ${
-                  currentSheetLabel === "PIPELINE QUEUE" ? "bg-amber-500" :
-                  currentSheetLabel === "LEADS DATABASE" ? "bg-emerald-500" :
-                  "bg-[#b90040]"
-                }`} />
-                <span className={`text-[9px] font-display font-bold tracking-[0.2em] uppercase ${
-                  currentSheetLabel === "PIPELINE QUEUE" ? "text-amber-600/80" :
-                  currentSheetLabel === "LEADS DATABASE" ? "text-emerald-600/80" :
-                  "text-[#b90040]/80"
-                }`}>
-                  {currentSheetLabel === "PIPELINE QUEUE" ? "OUTREACH ACTIVE" :
-                   currentSheetLabel === "LEADS DATABASE"  ? "CONVICTION SIGNAL" :
-                   "ACTIVE RESEARCH FLOW"}
-                </span>
-              </div>
-            )}
-          </div>
-
-          {/* Google Sheet Container */}
-          <div className="flex-1 m-6 mt-0 relative overflow-hidden bg-black rounded-sm border border-[#b90040]/5 shadow-inner">
-            {currentScreen === "DOSSIER" ? (
-              (activeTicker || gidLocked) ? (
-                <div className="absolute top-0 left-0 w-[142.85%] h-[142%] origin-top-left scale-[0.68] transition-all duration-1000 ease-out p-0 m-0">
-                  <iframe
-                    src={`https://docs.google.com/spreadsheets/d/${currentSheetId}/edit?gid=${currentGid}&rm=demo&rm=minimal&headers=false&chrome=false&widget=true`}
-                    className="h-full border-0"
-                    style={{ width: '2200px' }}
-                    title="Dossier Viewer"
-                  />
+          return (
+            <div key={st.id} className="flex items-center flex-1">
+              <button
+                onClick={() => !st.locked && setActiveScreen(st.id)}
+                disabled={st.locked}
+                className={`flex items-center gap-3 px-3 py-1.5 w-full text-left transition-colors ${
+                  st.locked ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-[#141211]"
+                } ${isSelected ? "border-b-2 border-[#37F712]" : ""}`}
+              >
+                <div className={`w-[24px] h-[24px] border flex items-center justify-center font-mono text-[13px] font-bold shrink-0 ${squareCls}`}>
+                  {st.num}
                 </div>
-              ) : (
-                <div className="flex flex-col items-center justify-center h-full w-full bg-black">
-                  <Activity size={32} className="text-[#b90040]/10 mb-6" />
-                  <span className="font-display font-bold text-[10px] tracking-[1em] text-slate-900 uppercase">
-                    Awaiting Targeting Matrix
+                <div className="flex flex-col min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className={`text-[13px] font-semibold ${isSelected ? "text-[#E8E8E8]" : "text-[#A8A29E]"}`}>
+                      {st.name}
+                    </span>
+                    {st.status === "Running" && (
+                      <>
+                        <Loader2 size={16} className="text-[#37F712] animate-spin shrink-0" />
+                        <span className="font-mono text-[12px] text-[#37F712] tabular-nums">
+                          {formatTimer(st.elapsed || 0)}
+                        </span>
+                      </>
+                    )}
+                    {st.status === "Done" && <CheckCircle2 size={16} className="text-[#00E676] shrink-0" />}
+                    {st.status === "Failed" && <XCircle size={16} className="text-[#FF3333] shrink-0" />}
+                  </div>
+                  <span className={`text-[11px] leading-tight ${
+                    st.status === "Running"
+                      ? "text-[#37F712]"
+                      : st.status === "Done"
+                      ? "text-[#00E676]"
+                      : st.status === "Failed"
+                      ? "text-[#FF3333]"
+                      : "text-[#A8A29E]"
+                  }`}>
+                    {st.status}
                   </span>
                 </div>
-              )
-            ) : currentScreen === "MIROFISH" ? (
-              <div className="flex-1 relative overflow-hidden bg-black flex flex-col h-full">
-                <div className="h-10 border-b border-[#b90040]/5 flex items-center justify-between px-6 bg-black">
-                  <div className="flex items-center gap-2">
-                    <Zap size={14} className="text-[#b90040]/40" />
-                    <span className="text-[9px] font-display font-black text-slate-700 tracking-[0.2em] uppercase">LIVE SIMULATION TELEMETRY</span>
+              </button>
+              {idx < steps.length - 1 && (
+                <ChevronRight size={16} className="text-[#A8A29E] mx-2 shrink-0" />
+              )}
+            </div>
+          );
+        })}
+      </nav>
+
+      {/* MAIN WORKSPACE */}
+      <main className="flex-1 w-full max-w-[1440px] mx-auto p-4 space-y-4">
+        {/* ================= STAGE 1: PUBLIC INTELLIGENCE ================= */}
+        {activeScreen === "STAGE_1" && (
+          <div className="space-y-4">
+            {/* Ticker Input Row */}
+            <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <label className="text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">
+                    TICKER
+                  </label>
+                  <input
+                    type="text"
+                    value={tickerInput}
+                    onChange={(e) => setTickerInput(e.target.value.toUpperCase())}
+                    onKeyDown={(e) => e.key === "Enter" && stage1Status !== "Running" && handleStartDiligence()}
+                    placeholder="SYMBOL"
+                    disabled={stage1Status === "Running"}
+                    className="w-[160px] h-[44px] bg-[#0B0F0B] border border-[#1E2A1E] px-3 font-mono text-[18px] font-bold text-[#E8E8E8] uppercase placeholder:text-[#555555] focus:outline-none focus:border-[#37F712]"
+                  />
+                </div>
+
+                {stage1Status === "Running" ? (
+                  <button
+                    disabled
+                    className="h-[44px] px-5 bg-[#1A1A1A] text-[#555555] text-[14px] font-bold flex items-center gap-2 cursor-not-allowed"
+                  >
+                    <Loader2 size={18} className="animate-spin" />
+                    <span>Running…</span>
+                  </button>
+                ) : stage1Status === "Done" ? (
+                  <button
+                    onClick={handleStartDiligence}
+                    className="h-[44px] px-5 bg-transparent border border-[#1E2A1E] text-[#E8E8E8] hover:border-[#37F712] text-[14px] font-bold flex items-center gap-2"
+                  >
+                    <RefreshCw size={16} />
+                    <span>Re-run Diligence</span>
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleStartDiligence}
+                    className="h-[44px] px-5 bg-[#37F712] text-[#000000] text-[14px] font-bold flex items-center gap-2 hover:opacity-90"
+                  >
+                    <Play size={18} className="text-[#000000]" />
+                    <span>Start Diligence</span>
+                  </button>
+                )}
+
+                <button
+                  onClick={handleReset}
+                  className="h-[44px] px-4 bg-transparent border border-[#1E2A1E] text-[#E8E8E8] hover:border-[#37F712] text-[14px] font-medium flex items-center gap-2"
+                >
+                  <RotateCcw size={16} />
+                  <span>Reset</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-4">
+                <div className="flex items-center gap-2 text-[#A8A29E] text-[13px]">
+                  <Search size={16} />
+                  <span>Enter any US equity ticker</span>
+                </div>
+
+                <button
+                  onClick={handleProceedToPrimary}
+                  disabled={stage1Status !== "Done" || !publicFinancials}
+                  className={`h-[44px] px-5 text-[14px] font-bold flex items-center gap-2 ${
+                    stage1Status === "Done" && publicFinancials
+                      ? "bg-[#37F712] text-[#000000] cursor-pointer hover:opacity-90"
+                      : "bg-[#1A1A1A] text-[#555555] cursor-not-allowed"
+                  }`}
+                >
+                  {stage1Status === "Done" && publicFinancials ? (
+                    <ArrowRight size={18} className="text-[#000000]" />
+                  ) : (
+                    <Lock size={16} className="text-[#555555]" />
+                  )}
+                  <span>Proceed to Primary Diligence</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Error Banner */}
+            {stageError && (
+              <div className="bg-[#141211] border border-[#FF3333] p-3 flex items-center justify-between gap-4">
+                <div className="flex items-start gap-2.5">
+                  <XCircle size={16} className="text-[#FF3333] mt-0.5 shrink-0" />
+                  <div className="space-y-0.5 text-[13px]">
+                    <div className="text-[#FF3333] font-semibold">
+                      {stageError.source} failed: {stageError.message}
+                    </div>
+                    <div className="text-[#A8A29E]">{stageError.next_step}</div>
                   </div>
                 </div>
-                <iframe
-                  src={activeProjectId
-                    ? `http://localhost:3001/process/${activeProjectId}?maxRounds=10`
-                    : `http://localhost:3001`}
-                  className="w-full h-full border-0"
-                  title="MiroFish Live Simulation"
-                />
+                <button
+                  onClick={handleStartDiligence}
+                  className="h-[36px] px-4 bg-transparent border border-[#FF3333] text-[#FF3333] hover:bg-[#FF3333] hover:text-[#000000] text-[13px] font-bold flex items-center gap-2 shrink-0"
+                >
+                  <RefreshCw size={16} />
+                  <span>Retry Stage 1</span>
+                </button>
+              </div>
+            )}
+
+            {/* Telemetry Panel */}
+            <div className="bg-[#0B0F0B] border border-[#1E2A1E]">
+              <div className="h-[36px] px-3 border-b border-[#1E2A1E] flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Activity size={16} className="text-[#37F712]" />
+                  <span className="text-[12px] font-bold tracking-[1px] text-[#E8E8E8] uppercase">
+                    LIVE AGENT TELEMETRY
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Circle size={8} className="text-[#37F712] fill-[#37F712] animate-pulse" />
+                  <span className="font-mono text-[11px] text-[#37F712]">ACTIVE UPLINK</span>
+                </div>
+              </div>
+              <div
+                ref={terminalRef}
+                className="bg-[#000000] p-3 font-mono text-[13px] leading-[20px] h-[160px] overflow-y-auto space-y-1"
+              >
+                {logs.length === 0 ? (
+                  <div className="flex items-center gap-2 text-[#A8A29E]">
+                    <Inbox size={16} className="text-[#555555]" />
+                    <span>No telemetry yet — enter a ticker and click Start Diligence.</span>
+                  </div>
+                ) : (
+                  logs.map((l) => (
+                    <div key={l.id} className={l.isError ? "text-[#FF3333]" : "text-[#E8E8E8]"}>
+                      <span className="text-[#A8A29E]">[{l.time}]</span> {l.data}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Stage 1 Live Sub-step Loading Indicators */}
+            {stage1Status === "Running" && (
+              <div className="bg-[#0B0F0B] border border-[#1E2A1E] px-4 py-2.5 grid grid-cols-3 gap-3">
+                <div className="flex items-center gap-2 text-[12px]">
+                  {publicFinancials ? (
+                    <CheckCircle2 size={14} className="text-[#00E676] shrink-0" />
+                  ) : (
+                    <Loader2 size={14} className="text-[#37F712] animate-spin shrink-0" />
+                  )}
+                  <span className={publicFinancials ? "text-[#00E676] font-semibold" : "text-[#E8E8E8]"}>
+                    1/3 SEC EDGAR &amp; Yahoo Finance
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 text-[12px]">
+                  {publicEarnings ? (
+                    <CheckCircle2 size={14} className="text-[#00E676] shrink-0" />
+                  ) : publicFinancials ? (
+                    <Loader2 size={14} className="text-[#37F712] animate-spin shrink-0" />
+                  ) : (
+                    <Circle size={12} className="text-[#555555] shrink-0" />
+                  )}
+                  <span className={publicEarnings ? "text-[#00E676] font-semibold" : publicFinancials ? "text-[#E8E8E8]" : "text-[#A8A29E]"}>
+                    2/3 4-Quarter Earnings Disclosures
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 text-[12px]">
+                  {leads.length > 0 ? (
+                    <CheckCircle2 size={14} className="text-[#00E676] shrink-0" />
+                  ) : publicEarnings ? (
+                    <Loader2 size={14} className="text-[#37F712] animate-spin shrink-0" />
+                  ) : (
+                    <Circle size={12} className="text-[#555555] shrink-0" />
+                  )}
+                  <span className={leads.length > 0 ? "text-[#00E676] font-semibold" : publicEarnings ? "text-[#E8E8E8]" : "text-[#A8A29E]"}>
+                    3/3 Ex-Employees &amp; Channel Partners
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Codex Finance KPI Cards (6 in a row) */}
+            <KpiCards financials={publicFinancials} fetchDate={fetchDate} />
+
+            {/* OpenTerminal Quote Widget */}
+            <QuoteWidget ticker={activeTicker} financials={publicFinancials} />
+
+            {/* Public Data Tabs */}
+            <div className="bg-[#0B0F0B] border border-[#1E2A1E]">
+              <div className="h-[40px] border-b border-[#1E2A1E] px-3 flex items-center gap-6">
+                <button
+                  onClick={() => setPublicSubTab("FUNDAMENTALS")}
+                  className={`h-full flex items-center gap-2 text-[13px] font-semibold border-b-2 transition-colors ${
+                    publicSubTab === "FUNDAMENTALS"
+                      ? "text-[#37F712] border-[#37F712]"
+                      : "text-[#A8A29E] border-transparent hover:text-[#E8E8E8]"
+                  }`}
+                >
+                  <FileText size={16} />
+                  <span>Fundamental Extraction</span>
+                </button>
+                <button
+                  onClick={() => setPublicSubTab("QUARTERLY")}
+                  className={`h-full flex items-center gap-2 text-[13px] font-semibold border-b-2 transition-colors ${
+                    publicSubTab === "QUARTERLY"
+                      ? "text-[#37F712] border-[#37F712]"
+                      : "text-[#A8A29E] border-transparent hover:text-[#E8E8E8]"
+                  }`}
+                >
+                  <TrendingUp size={16} />
+                  <span>Quarterly Trend</span>
+                </button>
+                <button
+                  onClick={() => setPublicSubTab("CALENDAR")}
+                  className={`h-full flex items-center gap-2 text-[13px] font-semibold border-b-2 transition-colors ${
+                    publicSubTab === "CALENDAR"
+                      ? "text-[#37F712] border-[#37F712]"
+                      : "text-[#A8A29E] border-transparent hover:text-[#E8E8E8]"
+                  }`}
+                >
+                  <Calendar size={16} />
+                  <span>Earnings Calendar & Event Monitor</span>
+                </button>
+              </div>
+
+              <div className="p-3">
+                {stage1Status === "Running" && !publicFinancials ? (
+                  <div className="py-8 flex items-center justify-center gap-2 text-[13px] text-[#A8A29E]">
+                    <Loader2 size={16} className="text-[#37F712] animate-spin" />
+                    <span>Loading… ({formatTimer(stage1Elapsed)})</span>
+                  </div>
+                ) : !publicFinancials && !publicEarnings ? (
+                  <div className="py-8 flex items-center justify-center gap-2 text-[13px] text-[#A8A29E]">
+                    <Inbox size={20} className="text-[#555555]" />
+                    <span>No data yet — run Stage 1</span>
+                  </div>
+                ) : (
+                  <>
+                    {publicSubTab === "FUNDAMENTALS" && publicFinancials && (
+                      <Table>
+                        <TableHeader>
+                          <TableRow className="h-[36px] border-b border-[#1E2A1E] hover:bg-transparent">
+                            <TableHead className="px-3 text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Metric</TableHead>
+                            <TableHead className="px-3 text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Value</TableHead>
+                            <TableHead className="px-3 text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Status / Benchmark</TableHead>
+                            <TableHead className="px-3 text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Fetched</TableHead>
+                            <TableHead className="px-3 text-right text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Citation</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody className="font-mono text-[13px]">
+                          {[
+                            { label: "Current Price", val: `$${Number(publicFinancials.current_price ?? 0).toFixed(2)}`, note: "Spot Market Quote", url: yahooUrl },
+                            { label: "Market Cap", val: publicFinancials.market_cap ? `$${(publicFinancials.market_cap / 1e9).toFixed(2)}B` : "N/A", note: "Equity Capitalization", url: yahooUrl },
+                            { label: "Trailing / Forward P/E", val: publicFinancials.pe_ratio ? `${publicFinancials.pe_ratio}x` : "N/A", note: "Earnings Multiple", url: yahooUrl },
+                            { label: "EV / EBITDA", val: publicFinancials.ev_ebitda ? `${publicFinancials.ev_ebitda}x` : "N/A", note: "Enterprise Multiple", url: yahooUrl },
+                            { label: "Return on Invested Capital (ROIC)", val: publicFinancials.roic_pct !== null ? `${publicFinancials.roic_pct}%` : "N/A", note: "NOPAT / Invested Capital", url: secUrl },
+                            { label: "Altman Z-Score", val: `${publicFinancials.altman_z ?? "N/A"}`, note: publicFinancials.solvency_status, url: secUrl },
+                            {
+                              label: "Free Cash Flow",
+                              val: publicFinancials.free_cash_flow !== null && publicFinancials.free_cash_flow !== undefined
+                                ? publicFinancials.free_cash_flow < 0
+                                  ? `-$${(Math.abs(publicFinancials.free_cash_flow) / 1e9).toFixed(2)}B`
+                                  : `$${(publicFinancials.free_cash_flow / 1e9).toFixed(2)}B`
+                                : "N/A",
+                              note: "Trailing 12M FCF",
+                              url: secUrl
+                            },
+                          ].map((row, idx) => (
+                            <TableRow key={idx} className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
+                              <TableCell className="px-3 text-[#E8E8E8] font-sans font-medium">{row.label}</TableCell>
+                              <TableCell className="px-3 text-[#E8E8E8] font-bold tabular-nums">{row.val}</TableCell>
+                              <TableCell className="px-3 text-[#A8A29E] font-sans text-[12px]">{row.note}</TableCell>
+                              <TableCell className="px-3 text-[#A8A29E] text-[12px] tabular-nums">{fetchDate}</TableCell>
+                              <TableCell className="px-3 text-right">
+                                <a
+                                  href={row.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans"
+                                >
+                                  <span>Source</span>
+                                  <ExternalLink size={14} className="text-[#37F712]" />
+                                </a>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    )}
+
+                    {publicSubTab === "QUARTERLY" && (
+                      publicEarnings?.quarterly_intelligence?.length ? (
+                        <table className="w-full border-collapse">
+                          <thead>
+                            <tr className="h-[36px] border-b border-[#1E2A1E] text-left text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">
+                              <th className="px-3">Period</th>
+                              <th className="px-3">Reported Metrics</th>
+                              <th className="px-3">Tone</th>
+                              <th className="px-3">Guidance</th>
+                              <th className="px-3 text-right">Citation</th>
+                            </tr>
+                          </thead>
+                          <tbody className="font-mono text-[13px]">
+                            {publicEarnings.quarterly_intelligence.map((q: any, idx: number) => (
+                              <tr key={idx} className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
+                                <td className="px-3 text-[#E8E8E8] font-bold tabular-nums whitespace-nowrap">{q.period}</td>
+                                <td className="px-3 text-[#00E676] tabular-nums">{q.metrics}</td>
+                                <td className="px-3 text-[#E8E8E8] font-sans text-[12px]">{q.management_tone}</td>
+                                <td className="px-3 text-[#A8A29E] font-sans text-[12px]">{q.guidance}</td>
+                                <td className="px-3 text-right">
+                                  <a
+                                    href={secUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans"
+                                  >
+                                    <span>Source</span>
+                                    <ExternalLink size={14} className="text-[#37F712]" />
+                                  </a>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <div className="py-8 flex items-center justify-center gap-2 text-[13px] text-[#A8A29E]">
+                          <Loader2 size={16} className="text-[#37F712] animate-spin" />
+                          <span>Loading quarterly trend…</span>
+                        </div>
+                      )
+                    )}
+
+                    {publicSubTab === "CALENDAR" && (
+                      <table className="w-full border-collapse">
+                        <thead>
+                          <tr className="h-[36px] border-b border-[#1E2A1E] text-left text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">
+                            <th className="px-3">Event / Catalyst</th>
+                            <th className="px-3">Trajectory</th>
+                            <th className="px-3">Key Drivers &amp; Risks</th>
+                            <th className="px-3 text-right">Citation</th>
+                          </tr>
+                        </thead>
+                        <tbody className="font-mono text-[13px]">
+                          <tr className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
+                            <td className="px-3 text-[#E8E8E8] font-sans font-medium">Multi-Quarter Sentiment</td>
+                            <td className="px-3 text-[#00E676] font-sans">{publicEarnings?.overall_sentiment || "Pending"}</td>
+                            <td className="px-3 text-[#A8A29E] font-sans text-[12px]">{publicEarnings?.guidance_trajectory || "Monitoring next 10-Q"}</td>
+                            <td className="px-3 text-right">
+                              <a href={secUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans">
+                                <span>Source</span>
+                                <ExternalLink size={14} className="text-[#37F712]" />
+                              </a>
+                            </td>
+                          </tr>
+                          <tr className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
+                            <td className="px-3 text-[#E8E8E8] font-sans font-medium">SEC Form 8-K Item 5.02 Monitor</td>
+                            <td className="px-3 text-[#37F712] tabular-nums">{leads.filter((l) => l.source_type === "SEC_8K").length} filings matched</td>
+                            <td className="px-3 text-[#A8A29E] font-sans text-[12px]">Executive officer departures &amp; transitions</td>
+                            <td className="px-3 text-right">
+                              <a href={secUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans">
+                                <span>Source</span>
+                                <ExternalLink size={14} className="text-[#37F712]" />
+                              </a>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= STAGE 2: PRIMARY DILIGENCE CALL ================= */}
+        {activeScreen === "STAGE_2" && (
+          <div className="space-y-4">
+            {/* Header & Action Controls */}
+            <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <PhoneCall size={18} className="text-[#37F712]" />
+                  <h2 className="text-[14px] font-bold text-[#E8E8E8] uppercase tracking-[1px]">
+                    PRIMARY DILIGENCE
+                  </h2>
+                </div>
+                <p className="text-[13px] text-[#A8A29E]">
+                  Demo line: all calls go to the NYU demo speakerphone, +1 (646) 262-5452
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  onClick={handleDiscoverMore}
+                  disabled={isDiscoveringMore}
+                  className="h-[40px] px-4 bg-transparent border border-[#1E2A1E] hover:border-[#37F712] text-[#E8E8E8] text-[13px] font-semibold flex items-center gap-2"
+                >
+                  <UserPlus size={16} />
+                  <span>{isDiscoveringMore ? "Searching…" : "+ Discover More Ex-Employees"}</span>
+                </button>
+
+                <button
+                  onClick={handleSkipCallProceed}
+                  className="h-[40px] px-4 bg-transparent border border-[#1E2A1E] hover:border-[#37F712] text-[#E8E8E8] text-[13px] font-semibold flex items-center gap-2"
+                >
+                  <SkipForward size={16} />
+                  <span>Skip Call — Proceed to Debate</span>
+                </button>
+
+                <button
+                  onClick={() => setActiveScreen("STAGE_3")}
+                  disabled={stage2Status !== "Done" && !stage2Skipped}
+                  className={`h-[44px] px-5 text-[14px] font-bold flex items-center gap-2 ${
+                    stage2Status === "Done" || stage2Skipped
+                      ? "bg-[#37F712] text-[#000000] cursor-pointer hover:opacity-90"
+                      : "bg-[#1A1A1A] text-[#555555] cursor-not-allowed"
+                  }`}
+                >
+                  {stage2Status === "Done" || stage2Skipped ? (
+                    <ArrowRight size={18} className="text-[#000000]" />
+                  ) : (
+                    <Lock size={16} className="text-[#555555]" />
+                  )}
+                  <span>Proceed to Debate Council</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Active Call Banner */}
+            {callStatus === "TALKING" && (
+              <div className="bg-[#0B0F0B] border border-[#37F712] p-4 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <Phone size={18} className="text-[#37F712] animate-pulse" />
+                  <div>
+                    <div className="font-mono text-[13px] text-[#37F712] font-bold tabular-nums">
+                      LIVE CALL IN PROGRESS — {formatTimer(callDuration)}
+                    </div>
+                    <div className="text-[13px] text-[#E8E8E8]">
+                      Calling {activeCallLead?.name} via Demo Line ({demoPhone})
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={handleSyncTranscript}
+                  className="h-[36px] px-4 bg-[#FF3333] text-[#FFFFFF] text-[13px] font-bold flex items-center gap-2"
+                >
+                  <PhoneOff size={16} />
+                  <span>Sync Transcript</span>
+                </button>
+              </div>
+            )}
+
+            {/* Expert Cards (3 in a row) */}
+            {leads.length === 0 ? (
+              <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-8 flex items-center justify-center gap-2 text-[13px] text-[#A8A29E]">
+                {stage1Status === "Running" ? (
+                  <>
+                    <Loader2 size={18} className="text-[#37F712] animate-spin" />
+                    <span>Discovering ex-employees, SEC 8-K filings &amp; channel partners…</span>
+                  </>
+                ) : (
+                  <>
+                    <Inbox size={20} className="text-[#555555]" />
+                    <span>No leads loaded yet — run Stage 1 first.</span>
+                  </>
+                )}
               </div>
             ) : (
-                <div className="flex h-full w-full bg-black flex-col relative overflow-hidden">
-                   <div className="h-12 border-b border-[#b90040]/5 flex items-center justify-between px-6 bg-black">
-                      <div className="flex items-center gap-3">
-                         <div className="w-1.5 h-1.5 rounded-full bg-[#b90040]/20" />
-                         <span className="text-[9px] font-display font-black text-slate-700 tracking-[0.2em] uppercase">OUTBOX MONITOR</span>
+              <div className="grid grid-cols-3 gap-3">
+                {leads.map((lead, idx) => {
+                  const badgeType = lead.source_type || (lead.is_primary_target ? "DEMO" : "NEWS");
+                  const badgeLabel =
+                    badgeType === "DEMO"
+                      ? "LIVE DEMO"
+                      : badgeType === "LINKEDIN"
+                      ? "EX-EMPLOYEE"
+                      : badgeType === "PARTNER"
+                      ? "CLINIC / PARTNER"
+                      : badgeType === "SEC_8K"
+                      ? "SEC 8-K"
+                      : "NEWS";
+                  const badgeClass =
+                    badgeType === "DEMO" || badgeType === "SEC_8K"
+                      ? "bg-[#37F712] text-[#000000]"
+                      : badgeType === "LINKEDIN"
+                      ? "bg-[#00E676] text-[#000000]"
+                      : badgeType === "PARTNER"
+                      ? "bg-[#141211] text-[#37F712] border border-[#37F712]/40"
+                      : "bg-[#FFFFFF] text-[#000000]";
+                  return (
+                    <div key={idx} className={`bg-[#0B0F0B] border p-4 flex flex-col justify-between space-y-4 ${
+                      badgeType === "DEMO" ? "border-[#37F712]/60" : "border-[#1E2A1E]"
+                    }`}>
+                      <div className="space-y-3">
+                        {/* Top row */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-3">
+                            <div className="w-[40px] h-[40px] border border-[#1E2A1E] bg-[#000000] flex items-center justify-center shrink-0">
+                              {badgeType === "PARTNER" ? (
+                                <Building2 size={20} className="text-[#37F712]" />
+                              ) : (
+                                <User size={20} className="text-[#37F712]" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[15px] font-bold text-[#E8E8E8]">{lead.name}</div>
+                              {lead.company && (
+                                <div className="font-mono text-[11px] text-[#00E676]">{lead.company}</div>
+                              )}
+                              <div className="text-[12px] text-[#A8A29E] leading-snug mt-0.5">{lead.role}</div>
+                            </div>
+                          </div>
+
+                          <span className={`px-2 py-0.5 text-[10px] font-bold shrink-0 uppercase tracking-[0.5px] ${badgeClass}`}>
+                            {badgeLabel}
+                          </span>
+                        </div>
+
+                        {/* Focus (no truncation) */}
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">BACKGROUND / FOCUS</div>
+                          <p className="text-[13px] text-[#E8E8E8] leading-snug whitespace-normal break-words">
+                            {lead.topic}
+                          </p>
+                        </div>
+
+                        {/* Source + Verify Link */}
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">SOURCE</div>
+                          <div className="text-[12px] text-[#A8A29E] whitespace-normal break-words">
+                            {lead.source || "NYU Stern Demo Speakerphone"}
+                          </div>
+                          <div className="flex items-center gap-3 flex-wrap">
+                            {lead.source_url && (
+                              <a
+                                href={lead.source_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-medium"
+                              >
+                                <ExternalLink size={14} className="text-[#37F712]" />
+                                <span>
+                                  {badgeType === "LINKEDIN"
+                                    ? "LinkedIn Profile"
+                                    : badgeType === "PARTNER"
+                                    ? "Clinic / Website"
+                                    : "Verify Filing / Article"}
+                                </span>
+                              </a>
+                            )}
+                            {lead.secondary_url && (
+                              <a
+                                href={lead.secondary_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[12px] text-[#00E676] hover:underline font-medium"
+                              >
+                                <ExternalLink size={14} className="text-[#00E676]" />
+                                <span>LinkedIn Page</span>
+                              </a>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-4">
-                        <button 
-                          onClick={() => window.open("https://mail.google.com/mail/u/0/#sent", "_blank")}
-                          className="flex items-center gap-2 px-3 py-1 bg-[#b90040]/5 border border-[#b90040]/10 rounded-sm text-[8px] font-display font-bold text-[#b90040]/60 hover:text-[#b90040] transition-all uppercase tracking-widest"
+
+                      {/* Demo Line + Call Expert */}
+                      <div className="pt-3 border-t border-[#1E2A1E] space-y-2">
+                        <label className="text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase block">
+                          DEMO LINE
+                        </label>
+                        <div className="relative flex items-center">
+                          <Phone size={16} className="text-[#A8A29E] absolute left-3 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={demoPhone}
+                            onChange={(e) => setDemoPhone(e.target.value)}
+                            className="w-full h-[38px] bg-[#000000] border border-[#1E2A1E] pl-9 pr-3 font-mono text-[14px] text-[#E8E8E8] focus:outline-none focus:border-[#37F712] tabular-nums"
+                          />
+                        </div>
+                        <button
+                          onClick={() => handleCallExpert(lead)}
+                          disabled={callStatus === "TALKING"}
+                          className={`w-full h-[40px] text-[13px] font-bold flex items-center justify-center gap-2 ${
+                            callStatus === "TALKING"
+                              ? "bg-[#1A1A1A] text-[#555555] cursor-not-allowed"
+                              : "bg-[#37F712] text-[#000000] hover:opacity-90 cursor-pointer"
+                          }`}
                         >
-                          <ExternalLink size={10} /> View Gmail Sent
+                          <Phone size={16} className={callStatus === "TALKING" ? "text-[#555555]" : "text-[#000000]"} />
+                          <span>Call Expert</span>
                         </button>
                       </div>
-                   </div>
-
-                   <div className="flex-1 relative flex">
-                      <div className="flex-[2] relative overflow-hidden border-r border-[#b90040]/5">
-                        {currentPhase === "IDLE" ? (
-                          <div className="absolute inset-0 z-50 bg-black flex flex-col items-center justify-center gap-4">
-                            <span className="text-[8px] font-mono text-[#b90040]/20 tracking-[0.3em] uppercase">Monitor Offline</span>
-                          </div>
-                        ) : null}
-                         <div className="absolute top-0 left-0 w-[142.85%] h-[142%] origin-top-left scale-[0.68] p-0 m-0">
-                            <iframe
-                              src={`https://docs.google.com/spreadsheets/d/1mBVNvsg6xnB4hV8Uc0YoAHX76gnrJTcBXmGNLe6bLZQ/edit?gid=${currentGid}&rm=minimal`}
-                              className="w-full h-full border-0"
-                              title="Outreach Monitor"
-                            />
-                         </div>
-                      </div>
-
-                      <div className="flex-1 bg-black p-6 flex flex-col gap-8">
-                        <div className="space-y-3">
-                           <h3 className="text-[10px] font-black text-[#b90040]/40 uppercase tracking-widest">Swarm Status</h3>
-                           <div className="p-3 bg-black border border-[#b90040]/10 rounded-sm">
-                              <div className="flex items-center justify-between text-[9px] uppercase font-bold text-slate-800">
-                                 <span>Threads Active</span>
-                                 <span className="text-[#b90040]/60">6/6</span>
-                              </div>
-                              <div className="w-full h-[1px] bg-[#b90040]/5 mt-2">
-                                 <div className="w-full h-full bg-[#b90040]/20" />
-                              </div>
-                           </div>
-                        </div>
-
-                        <div className="flex-1 flex flex-col min-h-0">
-                           <h3 className="text-[10px] font-black text-[#b90040]/40 uppercase tracking-widest mb-4">Activity Feed</h3>
-                           <div className="flex-1 bg-black p-4 rounded-sm border border-[#b90040]/10 font-mono text-[9px] text-[#b90040]/30 overflow-y-auto space-y-2">
-                              <div className="text-[#b90040]/40">[SYSTEM] Outreach swarm synchronized...</div>
-                              <div className="text-[#b90040]/30 animate-pulse">[OUTBOUND] Dispatching expert inquiries...</div>
-                              {logs.slice(-12).map((log, i) => (
-                                <div key={i} className="truncate border-l border-[#b90040]/10 pl-2">{log.data}</div>
-                              ))}
-                           </div>
-                        </div>
-                      </div>
-
-                      <button 
-                        onClick={() => setCurrentScreen("DOSSIER")}
-                        className="absolute bottom-6 left-6 z-50 px-3 py-1.5 bg-black border border-[#b90040]/20 rounded-sm text-[8px] font-display font-bold text-[#b90040]/40 tracking-[0.2em] hover:text-[#b90040] transition-all uppercase"
-                      >
-                        Return to Dossier
-                      </button>
-                   </div>
-                </div>
-            )}
-          </div>
-        </section>
-
-        {/* RIGHT (25%): REASONING STREAM */}
-        <aside className="flex-1 flex flex-col bg-black relative overflow-hidden rounded-sm border border-[#b90040]/10 shadow-2xl">
-          {/* Header */}
-          <div className="px-8 py-5 flex items-center justify-between border-b border-[#b90040]/5">
-            <div className="flex items-center gap-3">
-              <Terminal size={14} className="text-[#b90040]/40" />
-              <span className="text-[10px] font-display font-black text-slate-700 tracking-[0.25em] uppercase">Reasoning Audit</span>
-            </div>
-          </div>
-
-          {/* Terminal Area */}
-          <div
-            ref={terminalRef}
-            className="flex-1 mx-6 mb-6 mt-3 p-4 overflow-y-auto text-[11px] leading-relaxed font-mono text-slate-800 selection:bg-[#b90040]/20"
-            style={{ scrollbarWidth: 'thin', scrollbarColor: '#b9004010 #000' }}
-          >
-            {logs.length === 0 && (
-              <div className="opacity-40 text-slate-900 tracking-widest mt-2 space-y-4">
-                <div className="flex gap-4 items-center">
-                  <span className="text-slate-950">_</span>
-                  <span className="uppercase text-[9px]">Awaiting system initialization...</span>
-                </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
 
-            {logs.map((log) => {
-              const isError    = log.data.includes("Failed") || log.data.includes("ERROR") || log.data.includes("Hit (429)");
-              const isSuccess  = log.data.includes("SUCCESS") || log.data.includes("Done") || log.data.includes("✅");
-              const isSystem   = log.data.includes("[SYSTEM]");
-              const isTrading  = log.data.includes("[TRADING]");
-              const isReport   = log.data.includes("[REPORT]");
-              // Detects [AGENT 1/20], [AGENT 16/20], etc.
-              const isAgentHeader = /\[AGENT \d+\/\d+\]/.test(log.data);
+            {/* Transcript Area (shown after call) */}
+            {voiceTranscript && (
+              <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Mic size={16} className="text-[#37F712]" />
+                    <span className="text-[13px] font-bold text-[#E8E8E8] uppercase">Transcript</span>
+                  </div>
+                  <button
+                    onClick={handleSummarizeTranscript}
+                    disabled={isSummarizing}
+                    className="h-[34px] px-3 bg-transparent border border-[#1E2A1E] hover:border-[#37F712] text-[#E8E8E8] text-[12px] font-semibold flex items-center gap-2"
+                  >
+                    <Sparkles size={16} className="text-[#37F712]" />
+                    <span>{isSummarizing ? "Summarizing…" : "Summarize Transcript"}</span>
+                  </button>
+                </div>
 
-              let displayData = log.data;
-              const asciiArtChars = (displayData.match(/[|/\\_\[\]]/g) || []).length;
-              // Relaxed threshold for institutional logs that use brackets/separators
-              if (asciiArtChars > displayData.length * 0.85 && displayData.length > 30) return null;
-              if (displayData.includes('File "/') || displayData.includes('line ')) return null;
+                <div className="bg-[#000000] border border-[#1E2A1E] p-3 font-mono text-[12px] text-[#E8E8E8] whitespace-pre-line max-h-[180px] overflow-y-auto">
+                  {voiceTranscript.transcript}
+                </div>
 
-              const textColor =
-                isError       ? 'text-rose-500 font-bold' :
-                isAgentHeader ? 'text-amber-400 font-black tracking-wide' :
-                isTrading     ? 'text-cyan-400 font-bold' :
-                isReport      ? 'text-sky-400 font-bold' :
-                isSuccess     ? 'text-emerald-400' :
-                isSystem      ? 'text-slate-100 font-bold' :
-                                'text-slate-300';
+                <div className="bg-[#141211] border border-[#1E2A1E] p-3 space-y-1">
+                  <div className="flex items-center gap-2 text-[11px] font-bold text-[#A8A29E] uppercase">
+                    <FileText size={16} className="text-[#37F712]" />
+                    <span>Summary</span>
+                  </div>
+                  <p className="text-[13px] text-[#E8E8E8] whitespace-pre-line">{voiceTranscript.summary}</p>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
-              const borderColor = isAgentHeader ? 'border-amber-400/40' : 'border-[#b90040]/10';
+        {/* ================= STAGE 3: ADVERSARIAL DEBATE ================= */}
+        {activeScreen === "STAGE_3" && (
+          <div className="space-y-4">
+            <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-4 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <Swords size={18} className="text-[#37F712]" />
+                <div>
+                  <h2 className="text-[14px] font-bold text-[#E8E8E8] uppercase tracking-[1px]">
+                    ADVERSARIAL DEBATE
+                  </h2>
+                  <span className="text-[13px] text-[#A8A29E]">5-Agent Debate Council</span>
+                </div>
+              </div>
 
-              return (
-                <div key={log.id} className={`mb-3 pl-4 border-l ${borderColor} hover:border-[#b90040]/40 transition-colors`}>
-                  <div className={`break-words whitespace-pre-wrap tracking-tight ${textColor}`}>
-                    {displayData}
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={handleRunDebate}
+                  disabled={stage3Status === "Running"}
+                  className={`h-[44px] px-5 text-[14px] font-bold flex items-center gap-2 ${
+                    stage3Status === "Running"
+                      ? "bg-[#1A1A1A] text-[#555555] cursor-not-allowed"
+                      : "bg-[#37F712] text-[#000000] hover:opacity-90"
+                  }`}
+                >
+                  {stage3Status === "Running" ? (
+                    <>
+                      <Loader2 size={18} className="animate-spin" />
+                      <span>Running… ({formatTimer(stage3Elapsed)})</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play size={18} className="text-[#000000]" />
+                      <span>Run Debate</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  onClick={() => setActiveScreen("STAGE_4")}
+                  disabled={stage3Status !== "Done" || !brief}
+                  className={`h-[44px] px-5 text-[14px] font-bold flex items-center gap-2 ${
+                    stage3Status === "Done" && brief
+                      ? "bg-[#37F712] text-[#000000] hover:opacity-90"
+                      : "bg-[#1A1A1A] text-[#555555] cursor-not-allowed"
+                  }`}
+                >
+                  <ArrowRight size={18} />
+                  <span>Generate 1-Page Brief</span>
+                </button>
+              </div>
+            </div>
+
+            {stage3Status === "Not started" && debateAgents.length === 0 && !brief ? (
+              <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-10 flex items-center justify-center gap-2 text-[13px] text-[#A8A29E]">
+                <Inbox size={20} className="text-[#555555]" />
+                <span>No debate yet — click Run Debate to convene the 5-Agent Council.</span>
+              </div>
+            ) : (
+              <>
+                {/* 5-Agent Council Roster (shows all 5 named analysts + live deliberating/completed status) */}
+                <div className="grid grid-cols-5 gap-3">
+                  {[
+                    { id: "valuation_analyst", name: "Valuation & Capital Structure Lead", role: "Multiples, ROIC & Solvency", icon: "Calculator" },
+                    { id: "disruptive_innovation_analyst", name: "Disruptive Innovation & Architecture Lead", role: "Moats, R&D & TAM", icon: "Lightbulb" },
+                    { id: "market_sentiment_analyst", name: "Institutional Positioning & Sentiment Lead", role: "Consensus & Guidance", icon: "Users" },
+                    { id: "technical_momentum_analyst", name: "Technical Momentum & Market Structure Lead", role: "Trend, Flows & Liquidity", icon: "TrendingUp" },
+                    { id: "devil_advocate", name: "Deep Value & Devil's Advocate", role: "Downside & Margin Risk", icon: "Scale" },
+                  ].map((roster) => {
+                    const live = debateAgents.find((d) => d.analyst_id === roster.id);
+                    const fallback = analystCards.find((a) => a.name === roster.name);
+                    const stanceRaw = live?.signal || (fallback ? (fallback.stance === "BULL" ? "BULLISH" : fallback.stance === "BEAR" ? "BEARISH" : "NEUTRAL") : null);
+                    const conv = live?.conviction ?? fallback?.conviction ?? null;
+                    const IconComp =
+                      roster.icon === "Calculator"
+                        ? Calculator
+                        : roster.icon === "Lightbulb"
+                        ? Lightbulb
+                        : roster.icon === "Users"
+                        ? Users
+                        : roster.icon === "TrendingUp"
+                        ? TrendingUp
+                        : Scale;
+
+                    return (
+                      <div
+                        key={roster.id}
+                        className={`bg-[#0B0F0B] border p-4 flex flex-col justify-between space-y-3 ${
+                          live || fallback ? "border-[#1E2A1E]" : "border-[#1E2A1E]/60"
+                        }`}
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="w-8 h-8 bg-[#000000] border border-[#1E2A1E] flex items-center justify-center shrink-0">
+                              <IconComp size={16} className="text-[#37F712]" />
+                            </div>
+                            {stanceRaw ? (
+                              <span
+                                className={`px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                  stanceRaw.includes("BULL")
+                                    ? "bg-[#00E676] text-[#000000]"
+                                    : stanceRaw.includes("BEAR")
+                                    ? "bg-[#FF3333] text-[#FFFFFF]"
+                                    : "bg-[#1E2A1E] text-[#A8A29E]"
+                                }`}
+                              >
+                                {stanceRaw}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 text-[10px] font-mono text-[#37F712] border border-[#1E2A1E] flex items-center gap-1">
+                                <Loader2 size={10} className="animate-spin" />
+                                <span>SPEAKING</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[13px] font-bold text-[#E8E8E8] leading-snug">{roster.name}</div>
+                          <div className="text-[11px] text-[#A8A29E]">{roster.role}</div>
+                        </div>
+
+                        <div className="pt-2 border-t border-[#1E2A1E] flex items-baseline justify-between">
+                          <span className="text-[10px] uppercase tracking-[1px] text-[#A8A29E]">Conviction</span>
+                          <span className="font-mono text-[18px] font-bold text-[#E8E8E8] tabular-nums">
+                            {conv !== null ? `${conv}%` : "—"}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Live Sequential Debate Floor: Round 1 opening statements + Round 2 cross-examination */}
+                <div className="bg-[#0B0F0B] border border-[#1E2A1E]">
+                  <div className="px-4 py-2.5 border-b border-[#1E2A1E] flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Swords size={15} className="text-[#37F712]" />
+                      <span className="text-[12px] font-bold uppercase tracking-[1px] text-[#E8E8E8]">
+                        COUNCIL FLOOR — LIVE DEBATE TRANSCRIPT
+                      </span>
+                    </div>
+                    <span className="font-mono text-[11px] text-[#A8A29E] tabular-nums">
+                      {debateFeed.length > 0 ? debateFeed.length : analystCards.length} MESSAGES • {stage3Status === "Running" ? "LIVE" : "COMPLETE"}
+                    </span>
+                  </div>
+
+                  <div ref={debateFloorRef} className="divide-y divide-[#1E2A1E] max-h-[480px] overflow-y-auto">
+                    {(debateFeed.length > 0
+                      ? debateFeed.map((a) => ({
+                          id: a.id,
+                          round: a.round || "R1",
+                          name: a.analyst_name,
+                          stance: a.signal,
+                          conviction: a.conviction,
+                          argument: a.thesis,
+                          metric: a.key_metric,
+                          replyTo: a.reply_to,
+                        }))
+                      : analystCards.map((a, idx) => ({
+                          id: String(idx),
+                          round: "R1",
+                          name: a.name,
+                          stance: a.stance === "BULL" ? "BULLISH" : a.stance === "BEAR" ? "BEARISH" : "NEUTRAL",
+                          conviction: a.conviction,
+                          argument: a.argument,
+                          metric: undefined,
+                          replyTo: undefined,
+                        }))
+                    ).map((speaker, idx) => {
+                      const IconComp =
+                        speaker.name.includes("Valuation")
+                          ? Calculator
+                          : speaker.name.includes("Disruptive")
+                          ? Lightbulb
+                          : speaker.name.includes("Sentiment")
+                          ? Users
+                          : speaker.name.includes("Technical")
+                          ? TrendingUp
+                          : Scale;
+                      return (
+                        <div key={speaker.id} className={`p-4 flex items-start gap-4 ${speaker.round === "R2" ? "bg-[#0B0F0B]" : "bg-[#000000]/40"}`}>
+                          <div className="flex items-center gap-2.5 shrink-0 pt-0.5">
+                            <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 border tabular-nums ${
+                              speaker.round === "R2"
+                                ? "border-[#37F712]/50 text-[#37F712]"
+                                : "border-[#1E2A1E] text-[#A8A29E]"
+                            }`}>
+                              {speaker.round}·{String(idx + 1).padStart(2, "0")}
+                            </span>
+                            <div className="w-8 h-8 bg-[#0B0F0B] border border-[#1E2A1E] flex items-center justify-center">
+                              <IconComp size={16} className="text-[#37F712]" />
+                            </div>
+                          </div>
+
+                          <div className="flex-1 min-w-0 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-[13px] font-bold text-[#E8E8E8]">{speaker.name}</span>
+                                {speaker.replyTo && (
+                                  <span className="font-mono text-[11px] text-[#A8A29E]">
+                                    → @{speaker.replyTo}
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                    speaker.stance.includes("BULL")
+                                      ? "bg-[#00E676] text-[#000000]"
+                                      : speaker.stance.includes("BEAR")
+                                      ? "bg-[#FF3333] text-[#FFFFFF]"
+                                      : "bg-[#1E2A1E] text-[#A8A29E]"
+                                  }`}
+                                >
+                                  {speaker.stance}
+                                </span>
+                                <span className="font-mono text-[12px] font-bold text-[#37F712] tabular-nums">
+                                  {speaker.conviction}%
+                                </span>
+                              </div>
+                              {speaker.metric && (
+                                <span className="font-mono text-[11px] text-[#A8A29E] tabular-nums">
+                                  {speaker.metric}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[13px] text-[#E8E8E8] leading-relaxed whitespace-normal break-words">
+                              &ldquo;{speaker.argument}&rdquo;
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {stage3Status === "Running" && !debateSummary && (
+                      <div className="p-4 flex items-center gap-3 text-[12px] text-[#A8A29E]">
+                        <Loader2 size={14} className="text-[#37F712] animate-spin" />
+                        <span>
+                          {debateFeed.length < 5
+                            ? `Round 1 opening statements (${debateFeed.length}/5 speakers • ${formatTimer(stage3Elapsed)})…`
+                            : `Round 2 live cross-examination & rebuttals (${debateFeed.length - 5}/5 exchanges • ${formatTimer(stage3Elapsed)})…`}
+                        </span>
+                      </div>
+                    )}
+
+                    {(debateSummary?.adversarial_rebuttal || brief?.devils_advocate_stop_out) && (
+                      <div className="p-4 bg-[#141211] flex items-start gap-4">
+                        <div className="flex items-center gap-2.5 shrink-0 pt-0.5">
+                          <span className="font-mono text-[11px] text-[#FF3333] tabular-nums w-5">R2</span>
+                          <div className="w-8 h-8 bg-[#000000] border border-[#FF3333]/50 flex items-center justify-center">
+                            <Scale size={16} className="text-[#FF3333]" />
+                          </div>
+                        </div>
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[12px] font-bold uppercase tracking-[1px] text-[#FF3333]">
+                              ROUND 2 — DEVIL&apos;S ADVOCATE REBUTTAL &amp; SYNTHESIS
+                            </span>
+                          </div>
+                          <p className="text-[13px] text-[#E8E8E8] leading-relaxed whitespace-normal break-words">
+                            {debateSummary?.adversarial_rebuttal || brief?.devils_advocate_stop_out}
+                          </p>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
-              );
-            })}
-          </div>
 
-          {/* Footer Status (Real Connection Indicator) */}
-          <div className="p-6 bg-black flex flex-col gap-2">
-            <div className="flex justify-between items-center text-[7px] font-display font-bold text-slate-900 tracking-[0.3em] uppercase">
-              <span>SYSTEM TELEMETRY</span>
-              <span className="text-[#b90040]/40">SYNCHRONIZED</span>
-            </div>
-            <div className="w-full h-[1px] bg-[#b90040]/5">
-               <div className="w-full h-full bg-[#b90040]/10" />
-            </div>
+                {/* Result Bar */}
+                {(debateSummary || brief) && (
+                  <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-4 flex items-center justify-between">
+                    <div className="flex items-center gap-4">
+                      <Scale size={18} className="text-[#37F712]" />
+                      <span className="text-[16px] font-bold text-[#E8E8E8]">
+                        Overall: {debateSummary?.action || brief?.recommendation}
+                      </span>
+                      <span className="font-mono text-[20px] font-bold text-[#37F712] tabular-nums">
+                        Conviction {debateSummary?.overall_conviction !== undefined ? `${debateSummary.overall_conviction}%` : brief?.conviction_score}
+                      </span>
+                    </div>
+                    <span className="text-[13px] text-[#A8A29E] font-mono tabular-nums">
+                      Bull {debateSummary?.bull_votes ?? analystCards.filter((a) => a.stance === "BULL").length} / Bear {debateSummary?.bear_votes ?? analystCards.filter((a) => a.stance === "BEAR").length} / Neutral {debateSummary?.neutral_votes ?? analystCards.filter((a) => a.stance === "NEUTRAL").length}
+                    </span>
+                  </div>
+                )}
+              </>
+            )}
           </div>
-        </aside>
+        )}
 
-      </div>
-    </main>
+        {/* ================= STAGE 4: 1-PAGE BRIEF READY ================= */}
+        {activeScreen === "STAGE_4" && (
+          <div className="space-y-4">
+            <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FileText size={18} className="text-[#37F712]" />
+                <h2 className="text-[14px] font-bold text-[#E8E8E8] uppercase tracking-[1px]">
+                  1-PAGE DILIGENCE BRIEF
+                </h2>
+              </div>
+
+              {brief && (
+                <div className="flex items-center gap-2">
+                  <a
+                    href={`${API_BASE}/api/download-pdf/${brief.ticker}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-[38px] px-4 bg-[#37F712] text-[#000000] text-[13px] font-bold flex items-center gap-2 hover:opacity-90"
+                  >
+                    <Download size={16} />
+                    <span>Open / Download .pdf</span>
+                  </a>
+                  <button
+                    onClick={() => window.print()}
+                    className="h-[38px] px-4 bg-transparent border border-[#1E2A1E] hover:border-[#37F712] text-[#E8E8E8] text-[13px] font-semibold flex items-center gap-2"
+                  >
+                    <Printer size={16} />
+                    <span>Print View</span>
+                  </button>
+                  <button
+                    onClick={handleDownloadDocx}
+                    className="h-[38px] px-4 bg-transparent border border-[#1E2A1E] hover:border-[#37F712] text-[#E8E8E8] text-[13px] font-semibold flex items-center gap-2"
+                  >
+                    <Download size={16} />
+                    <span>Download .docx</span>
+                  </button>
+                  <button
+                    onClick={handleDownloadMd}
+                    className="h-[38px] px-4 bg-transparent border border-[#1E2A1E] hover:border-[#37F712] text-[#E8E8E8] text-[13px] font-semibold flex items-center gap-2"
+                  >
+                    <FileDown size={16} />
+                    <span>Download .md</span>
+                  </button>
+                  <button
+                    onClick={handleCopyBrief}
+                    className="h-[38px] px-4 bg-transparent border border-[#1E2A1E] hover:border-[#37F712] text-[#E8E8E8] text-[13px] font-semibold flex items-center gap-2"
+                  >
+                    {copied ? <Check size={16} className="text-[#00E676]" /> : <Copy size={16} />}
+                    <span>{copied ? "Copied" : "Copy Brief"}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {!brief ? (
+              <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-10 flex items-center justify-center gap-2 text-[13px] text-[#A8A29E]">
+                <Inbox size={20} className="text-[#555555]" />
+                <span>No brief yet — complete Stage 3 Debate first.</span>
+              </div>
+            ) : (
+              <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-6 space-y-5">
+                {/* Verdict Row */}
+                <div className="border-b border-[#1E2A1E] pb-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-4">
+                      <span className={`px-3 py-1 text-[16px] font-bold ${
+                        brief.recommendation.includes("BUY")
+                          ? "bg-[#00E676] text-[#000000]"
+                          : brief.recommendation.includes("SELL") || brief.recommendation.includes("SHORT")
+                          ? "bg-[#FF3333] text-[#FFFFFF]"
+                          : "bg-[#FBBF24] text-[#000000]"
+                      }`}>
+                        {brief.recommendation.includes("BUY") ? "BUY" : brief.recommendation.includes("SELL") || brief.recommendation.includes("SHORT") ? "SELL" : "HOLD"}
+                      </span>
+                      <span className="font-mono text-[24px] font-bold text-[#E8E8E8] tabular-nums">
+                        {convictionPct}% conviction
+                      </span>
+                    </div>
+
+                    <div className="font-mono text-[14px] text-[#E8E8E8] tabular-nums">
+                      Target: {brief.target_price} ({brief.implied_upside}) • Current: {brief.current_price}
+                    </div>
+                  </div>
+
+                  {/* Required plain-English conviction line */}
+                  <div className="flex items-start gap-2 text-[13px] text-[#E8E8E8]">
+                    <Info size={16} className="text-[#37F712] mt-0.5 shrink-0" />
+                    <span>
+                      {convictionPct}% conviction is the debate council&apos;s confidence in its thesis, not an {convictionPct}% chance of making money. This brief is research to read before deciding anything.
+                    </span>
+                  </div>
+                </div>
+
+                {/* Executive Summary */}
+                <div className="space-y-1">
+                  <div className="text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">EXECUTIVE SUMMARY</div>
+                  <p className="text-[13px] text-[#E8E8E8] leading-relaxed">{brief.executive_summary}</p>
+                </div>
+
+                {/* Bull vs Bear */}
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="bg-[#000000] border border-[#1E2A1E] p-4 space-y-2">
+                    <div className="text-[11px] font-bold tracking-[1px] text-[#00E676] uppercase">BULL CASE</div>
+                    <ul className="space-y-1.5 text-[13px] text-[#E8E8E8]">
+                      {(brief.bull_points || []).map((pt, i) => (
+                        <li key={i}>• {pt}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div className="bg-[#000000] border border-[#1E2A1E] p-4 space-y-2">
+                    <div className="text-[11px] font-bold tracking-[1px] text-[#FF3333] uppercase">BEAR CASE</div>
+                    <ul className="space-y-1.5 text-[13px] text-[#E8E8E8]">
+                      {(brief.bear_points || []).map((pt, i) => (
+                        <li key={i}>• {pt}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+
+                {/* Primary Diligence */}
+                <div className="bg-[#141211] border border-[#1E2A1E] p-4 space-y-1">
+                  <div className="text-[11px] font-bold tracking-[1px] text-[#37F712] uppercase">PRIMARY DILIGENCE CHANNEL CHECKS</div>
+                  <p className="text-[13px] text-[#E8E8E8]">{brief.primary_diligence_takeaways}</p>
+                </div>
+
+                {/* Stop-Out Criterion */}
+                <div className="bg-[#000000] border border-[#1E2A1E] p-3 flex items-start gap-2 text-[13px] text-[#E8E8E8]">
+                  <AlertTriangle size={16} className="text-[#FBBF24] mt-0.5 shrink-0" />
+                  <span>{brief.devils_advocate_stop_out}</span>
+                </div>
+
+                {/* Citations [1]-[5] */}
+                <div className="pt-3 border-t border-[#1E2A1E] space-y-2">
+                  <div className="text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">CITATIONS</div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {(brief.citations || []).map((c) => {
+                      const url =
+                        c.type === "SEC" || c.type === "EC"
+                          ? secUrl
+                          : c.type === "Primary"
+                          ? leads.find((l) => l.source_url)?.source_url || secUrl
+                          : yahooUrl;
+                      return (
+                        <a
+                          key={c.id}
+                          href={url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-2 bg-[#000000] border border-[#1E2A1E] hover:border-[#37F712] flex items-center justify-between gap-2 text-[12px] text-[#E8E8E8]"
+                        >
+                          <span className="font-mono">
+                            [{c.id}] ({c.type}) {c.source}
+                          </span>
+                          <ExternalLink size={14} className="text-[#37F712] shrink-0" />
+                        </a>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* FOOTER (32px, #000000, top border 1px #1E2A1E) */}
+      <footer className="h-[32px] bg-[#000000] border-t border-[#1E2A1E] px-4 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2 text-[12px] text-[#A8A29E]">
+          <Phone size={14} className="text-[#A8A29E]" />
+          <Sparkles size={14} className="text-[#A8A29E]" />
+          <Database size={14} className="text-[#A8A29E]" />
+          <span>Vapi • Mistral Large • SQLite</span>
+        </div>
+        <span className="font-mono text-[11px] text-[#A8A29E]">NYU Stern Student Investment Fund</span>
+      </footer>
+    </div>
   );
 }
