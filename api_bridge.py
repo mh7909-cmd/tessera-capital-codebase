@@ -570,7 +570,37 @@ async def trigger_call_endpoint(request: Request):
         ticker = body.get("ticker", "NVDA").upper()
         phone_number = body.get("phone_number", "+16462625452")
         lead_name = body.get("lead_name", "Mayank Hinduja")
-        company = body.get("company", f"Ex-{ticker}")
+        lead_org = body.get("company", f"Ex-{ticker}")
+        lead_role = body.get("role", "Clinical / Industry Expert")
+        custom_questions = body.get("questions")
+
+        root = os.path.dirname(os.path.abspath(__file__))
+        target_company = ticker
+        fin_path = os.path.join(root, "Deep-Dive-Finance", "reports", f"{ticker}_financials.json")
+        if os.path.exists(fin_path):
+            try:
+                with open(fin_path, "r") as f:
+                    target_company = json.load(f).get("company_name") or ticker
+            except Exception:
+                pass
+        if target_company == ticker:
+            try:
+                from lead_generator import _get_company_profile
+                target_company = _get_company_profile(ticker).get("company_name") or ticker
+            except Exception:
+                pass
+
+        if not custom_questions:
+            try:
+                from lead_generator import generate_diligence_leads
+                for ld in generate_diligence_leads(ticker):
+                    if ld.get("name", "").lower() == lead_name.lower():
+                        custom_questions = ld.get("questions")
+                        lead_role = ld.get("role") or lead_role
+                        lead_org = ld.get("company") or lead_org
+                        break
+            except Exception:
+                pass
 
         await broadcast({
             "event": "signal",
@@ -584,7 +614,7 @@ async def trigger_call_endpoint(request: Request):
         })
         await broadcast({
             "event": "log",
-            "data": f"[VOICE] Initiating outbound primary diligence call to {lead_name} ({company}) at {phone_number}..."
+            "data": f"[VOICE] Initiating outbound call to {lead_name} ({lead_org}) regarding {target_company} ({ticker}) at {phone_number}..."
         })
 
         try:
@@ -593,8 +623,12 @@ async def trigger_call_endpoint(request: Request):
                 trigger_outbound_call,
                 phone_number=phone_number,
                 lead_name=lead_name,
-                company=company,
-                email_context=f"Primary investment diligence on {company} ({ticker})"
+                company=target_company,
+                email_context=f"Academic equity research on {target_company} ({ticker})",
+                ticker=ticker,
+                lead_company=lead_org,
+                lead_role=lead_role,
+                custom_questions=custom_questions,
             )
             if resp and isinstance(resp, dict) and resp.get("id"):
                 call_id = resp["id"]
@@ -737,7 +771,8 @@ async def proceed_to_debate_endpoint(request: Request):
             )
         )
 
-        # Stream Round 1 opening statements one-by-one (~1.6s apart so the UI shows them speaking sequentially)
+        # Stream Round 1 opening statements one-by-one (~1.2s apart) with live updating Conviction Probability
+        running_prob = 50
         seen_r1 = 0
         while seen_r1 < 5:
             try:
@@ -745,17 +780,34 @@ async def proceed_to_debate_endpoint(request: Request):
             except asyncio.TimeoutError:
                 break
             seen_r1 += 1
+            sig_up = str(agent_res.get("signal", "BULLISH")).upper()
+            conv_val = int(agent_res.get("conviction", 75))
+            if "BEAR" in sig_up:
+                delta = -max(8, round((conv_val - 50) * 0.35))
+            elif "BULL" in sig_up:
+                delta = max(4, round((conv_val - 50) * 0.25))
+            else:
+                delta = 0
+            running_prob = max(5, min(95, running_prob + delta))
             await broadcast({
                 "event": "signal",
-                "data": {"type": "DEBATE_AGENT_READY", "ticker": ticker, "round": "R1", "agent": agent_res},
+                "data": {
+                    "type": "DEBATE_AGENT_READY",
+                    "ticker": ticker,
+                    "round": "R1",
+                    "agent": agent_res,
+                    "running_conviction": running_prob,
+                    "conviction_delta": delta,
+                },
             })
             await broadcast({
                 "event": "log",
-                "data": f"[AGENTS][R1] {agent_res.get('analyst_name')}: {agent_res.get('signal')} ({agent_res.get('conviction')}%) — {agent_res.get('thesis')}",
+                "data": f"[AGENTS][R1] {agent_res.get('analyst_name')}: {sig_up} ({conv_val}%) | Council Conviction -> {running_prob}% ({delta:+d}%)",
             })
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(1.2)
 
         deb_report = await debate_task
+        final_target_prob = int(deb_report.get("overall_conviction", running_prob))
 
         # Load financials & earnings context for grounded Round 2 cross-examination
         fin_json_path = os.path.join(reports_dir, f"{ticker}_financials.json")
@@ -781,68 +833,86 @@ async def proceed_to_debate_endpoint(request: Request):
         cross_exam = [
             {
                 "analyst_id": "devil_advocate",
-                "analyst_name": "Deep Value & Devil's Advocate",
+                "analyst_name": "Michael Burry (Contrarian Devil's Advocate)",
                 "signal": "BEARISH",
                 "conviction": 80,
-                "reply_to": "Valuation & Capital Structure Lead",
-                "thesis": f"Challenging {cname}'s {pe_v}x P/E and {ev_v}x EV/EBITDA: if competitive discounting or customer digestion slows top-line growth by even 300 bps, multiple compression wipes out near-term upside.",
+                "reply_to": "Aswath Damodaran (NYU Stern Valuation)",
+                "thesis": f"Challenging {cname}'s {pe_v}x P/E and {ev_v}x EV/EBITDA: if competitive discounting or customer digestion slows top-line growth by 300 bps, multiple compression wipes out near-term upside.",
                 "key_metric": f"P/E {pe_v}x | Multiple Risk",
+                "delta": -7,
             },
             {
                 "analyst_id": "valuation_analyst",
-                "analyst_name": "Valuation & Capital Structure Lead",
+                "analyst_name": "Aswath Damodaran (NYU Stern Valuation)",
                 "signal": "BULLISH",
                 "conviction": 85,
-                "reply_to": "Deep Value & Devil's Advocate",
-                "thesis": f"Counterpoint: {cname} generates {fcf_str} in free cash flow at {roic_v}% ROIC with an Altman Z-Score of {z_v}. That balance sheet and cash conversion floor downside well below peer multiples.",
-                "key_metric": f"FCF {fcf_str} | Z-Score {z_v}",
-            },
-            {
-                "analyst_id": "disruptive_innovation_analyst",
-                "analyst_name": "Disruptive Innovation & Architecture Lead",
-                "signal": "BULLISH",
-                "conviction": 90,
-                "reply_to": "Deep Value & Devil's Advocate",
-                "thesis": f"Adding to Valuation: switching costs and ecosystem lock-in keep {cname}'s core unit economics intact even when competitors compete on price.",
-                "key_metric": "Ecosystem Lock-In & Pricing Power",
+                "reply_to": "Michael Burry (Contrarian Devil's Advocate)",
+                "thesis": f"Story meets numbers: {cname} generates {fcf_str} in free cash flow at {roic_v}% ROIC with an Altman Z-Score of {z_v}, comfortably clearing its cost of capital.",
+                "key_metric": f"ROIC {roic_v}% | FCF {fcf_str}",
+                "delta": 6,
             },
             {
                 "analyst_id": "market_sentiment_analyst",
-                "analyst_name": "Institutional Positioning & Sentiment Lead",
+                "analyst_name": "Warren Buffett (Economic Moat & FCF)",
                 "signal": "BULLISH",
-                "conviction": 79,
-                "reply_to": "Disruptive Innovation & Architecture Lead",
-                "thesis": f"Trailing 4-quarter disclosures show '{sent_v}' cadence. Primary channel checks will be the deciding catalyst for whether sell-side estimates revise higher.",
-                "key_metric": f"4Q Sentiment: {sent_v}",
+                "conviction": 82,
+                "reply_to": "Michael Burry (Contrarian Devil's Advocate)",
+                "thesis": f"Brand moat and practitioner switching costs protect {cname}'s pricing power and owner earnings even when low-cost rivals try to buy share.",
+                "key_metric": f"Z-Score {z_v} | Moat Durability",
+                "delta": 5,
+            },
+            {
+                "analyst_id": "disruptive_innovation_analyst",
+                "analyst_name": "Cathie Wood (Disruptive Innovation)",
+                "signal": "BULLISH",
+                "conviction": 90,
+                "reply_to": "Warren Buffett (Economic Moat & FCF)",
+                "thesis": f"Digital workflow adoption and platform lock-in expand {cname}'s addressable market faster than legacy consensus models assume.",
+                "key_metric": "Platform S-Curve Adoption",
+                "delta": 4,
             },
             {
                 "analyst_id": "technical_momentum_analyst",
-                "analyst_name": "Technical Momentum & Market Structure Lead",
+                "analyst_name": "Stanley Druckenmiller (Macro & Momentum)",
                 "signal": "BULLISH",
-                "conviction": 77,
+                "conviction": 78,
                 "reply_to": "Council Floor",
-                "thesis": f"Institutional volume and support structure remain constructive around ${fin_raw.get('current_price', 'N/A')}. Risk/reward favors staggered accumulation with a strict fundamental stop-out.",
-                "key_metric": f"Spot ${fin_raw.get('current_price', 'N/A')} | Flow Support",
+                "thesis": f"4Q trajectory ('{sent_v}') and institutional support around ${fin_raw.get('current_price', 'N/A')} create asymmetric risk/reward with a defined fundamental stop-out.",
+                "key_metric": f"Spot ${fin_raw.get('current_price', 'N/A')} | 4Q {sent_v}",
+                "delta": None,  # lands cleanly on final_target_prob
             },
         ]
 
-        # Stream Round 2 cross-examination messages (~2.0s apart -> ~10s, total Stage 3 ~20s)
+        # Stream Round 2 cross-examination messages (~1.4s apart -> ~15s total Stage 3)
         for msg in cross_exam:
+            if msg["delta"] is None:
+                delta = final_target_prob - running_prob
+                running_prob = final_target_prob
+            else:
+                delta = int(msg["delta"])
+                running_prob = max(5, min(95, running_prob + delta))
             await broadcast({
                 "event": "signal",
-                "data": {"type": "DEBATE_MESSAGE", "ticker": ticker, "round": "R2", "message": msg},
+                "data": {
+                    "type": "DEBATE_MESSAGE",
+                    "ticker": ticker,
+                    "round": "R2",
+                    "message": msg,
+                    "running_conviction": running_prob,
+                    "conviction_delta": delta,
+                },
             })
             await broadcast({
                 "event": "log",
-                "data": f"[AGENTS][R2 -> {msg['reply_to']}] {msg['analyst_name']}: {msg['thesis']}",
+                "data": f"[AGENTS][R2 -> {msg['reply_to']}] {msg['analyst_name']}: Conviction -> {running_prob}% ({delta:+d}%)",
             })
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(1.4)
 
         await broadcast({
             "event": "signal",
             "data": {"type": "DEBATE_REBUTTAL_READY", "ticker": ticker, "debate": deb_report},
         })
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.5)
 
         with open(os.path.join(reports_dir, f"{ticker}_debate.json"), "w") as f:
             json.dump(deb_report, f, indent=2)

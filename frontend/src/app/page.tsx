@@ -161,7 +161,11 @@ export default function DiligenceTerminal() {
     thesis: string;
     key_metric?: string;
     reply_to?: string;
+    running_conviction?: number;
+    conviction_delta?: number;
   }[]>([]);
+  const [liveConvictionProb, setLiveConvictionProb] = useState<number>(50);
+  const [liveConvictionDelta, setLiveConvictionDelta] = useState<number | null>(null);
   const [brief, setBrief] = useState<DiligenceBrief | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
 
@@ -276,27 +280,42 @@ export default function DiligenceTerminal() {
               const filtered = prev.filter((a) => a.analyst_id !== sig.agent.analyst_id);
               return [...filtered, sig.agent];
             });
+            if (typeof sig.running_conviction === "number") {
+              setLiveConvictionProb(sig.running_conviction);
+              setLiveConvictionDelta(typeof sig.conviction_delta === "number" ? sig.conviction_delta : null);
+            }
             setDebateFeed((prev) => [
               ...prev,
               {
                 id: `${sig.round || "R1"}-${sig.agent.analyst_id}-${prev.length}`,
                 round: sig.round || "R1",
                 ...sig.agent,
+                running_conviction: sig.running_conviction,
+                conviction_delta: sig.conviction_delta,
               },
             ]);
           }
           if (sig.type === "DEBATE_MESSAGE" && sig.message) {
+            if (typeof sig.running_conviction === "number") {
+              setLiveConvictionProb(sig.running_conviction);
+              setLiveConvictionDelta(typeof sig.conviction_delta === "number" ? sig.conviction_delta : null);
+            }
             setDebateFeed((prev) => [
               ...prev,
               {
                 id: `${sig.round || "R2"}-${sig.message.analyst_id}-${prev.length}`,
                 round: sig.round || "R2",
                 ...sig.message,
+                running_conviction: sig.running_conviction,
+                conviction_delta: sig.conviction_delta,
               },
             ]);
           }
           if (sig.type === "DEBATE_REBUTTAL_READY" && sig.debate) {
             setDebateSummary(sig.debate);
+            if (typeof sig.debate.overall_conviction === "number") {
+              setLiveConvictionProb(sig.debate.overall_conviction);
+            }
             if (Array.isArray(sig.debate.council_perspectives)) {
               setDebateAgents(sig.debate.council_perspectives);
             }
@@ -342,6 +361,8 @@ export default function DiligenceTerminal() {
     setDebateAgents([]);
     setDebateSummary(null);
     setDebateFeed([]);
+    setLiveConvictionProb(50);
+    setLiveConvictionDelta(null);
     setBrief(null);
     setLogs([]);
 
@@ -389,6 +410,8 @@ export default function DiligenceTerminal() {
     setDebateAgents([]);
     setDebateSummary(null);
     setDebateFeed([]);
+    setLiveConvictionProb(50);
+    setLiveConvictionDelta(null);
     setBrief(null);
     setLogs([]);
   };
@@ -518,6 +541,8 @@ export default function DiligenceTerminal() {
     setDebateAgents([]);
     setDebateSummary(null);
     setDebateFeed([]);
+    setLiveConvictionProb(50);
+    setLiveConvictionDelta(null);
     appendLog(`Stage 3 started: 5-Agent Adversarial Debate Council for ${activeTicker}...`);
     try {
       const res = await fetch(`${API_BASE}/api/proceed-debate`, {
@@ -1432,14 +1457,56 @@ export default function DiligenceTerminal() {
               </div>
             ) : (
               <>
-                {/* 5-Agent Council Roster (shows all 5 named analysts + live deliberating/completed status) */}
+                {/* Live Changing Conviction Probability Meter */}
+                <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Activity size={16} className="text-[#37F712]" />
+                      <span className="text-[11px] font-bold uppercase tracking-[1px] text-[#A8A29E]">
+                        LIVE COUNCIL CONVICTION PROBABILITY
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      {liveConvictionDelta !== null && (
+                        <span
+                          className={`font-mono text-[12px] font-bold px-2 py-0.5 tabular-nums ${
+                            liveConvictionDelta > 0
+                              ? "bg-[#00E676] text-[#000000]"
+                              : liveConvictionDelta < 0
+                              ? "bg-[#FF3333] text-[#FFFFFF]"
+                              : "bg-[#1E2A1E] text-[#A8A29E]"
+                          }`}
+                        >
+                          {liveConvictionDelta > 0 ? `+${liveConvictionDelta}%` : `${liveConvictionDelta}%`}
+                        </span>
+                      )}
+                      <span className="font-mono text-[26px] font-bold text-[#37F712] leading-none tabular-nums">
+                        {liveConvictionProb}%
+                      </span>
+                    </div>
+                  </div>
+                  <div className="w-full h-[8px] bg-[#000000] border border-[#1E2A1E] overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-500 ${
+                        liveConvictionProb >= 60
+                          ? "bg-[#37F712]"
+                          : liveConvictionProb >= 45
+                          ? "bg-[#FBBF24]"
+                          : "bg-[#FF3333]"
+                      }`}
+                      style={{ width: `${Math.max(0, Math.min(100, liveConvictionProb))}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* 5-Agent Council Roster (aostock/financial-agents personalities) */}
                 <div className="grid grid-cols-5 gap-3">
                   {[
-                    { id: "valuation_analyst", name: "Valuation & Capital Structure Lead", role: "Multiples, ROIC & Solvency", icon: "Calculator" },
-                    { id: "disruptive_innovation_analyst", name: "Disruptive Innovation & Architecture Lead", role: "Moats, R&D & TAM", icon: "Lightbulb" },
-                    { id: "market_sentiment_analyst", name: "Institutional Positioning & Sentiment Lead", role: "Consensus & Guidance", icon: "Users" },
-                    { id: "technical_momentum_analyst", name: "Technical Momentum & Market Structure Lead", role: "Trend, Flows & Liquidity", icon: "TrendingUp" },
-                    { id: "devil_advocate", name: "Deep Value & Devil's Advocate", role: "Downside & Margin Risk", icon: "Scale" },
+                    { id: "valuation_analyst", name: "Aswath Damodaran (NYU Stern Valuation)", role: "Intrinsic Value & ROIC", icon: "Calculator" },
+                    { id: "disruptive_innovation_analyst", name: "Cathie Wood (Disruptive Innovation)", role: "Platform S-Curve & TAM", icon: "Lightbulb" },
+                    { id: "market_sentiment_analyst", name: "Warren Buffett (Economic Moat & FCF)", role: "Pricing Power & Owner FCF", icon: "Users" },
+                    { id: "technical_momentum_analyst", name: "Stanley Druckenmiller (Macro & Momentum)", role: "Earnings Inflection & Flows", icon: "TrendingUp" },
+                    { id: "devil_advocate", name: "Michael Burry (Contrarian Devil's Advocate)", role: "Multiple & Margin Risk", icon: "Scale" },
                   ].map((roster) => {
                     const live = debateAgents.find((d) => d.analyst_id === roster.id);
                     const fallback = analystCards.find((a) => a.name === roster.name);
@@ -1527,6 +1594,8 @@ export default function DiligenceTerminal() {
                           argument: a.thesis,
                           metric: a.key_metric,
                           replyTo: a.reply_to,
+                          runningConv: a.running_conviction,
+                          delta: a.conviction_delta,
                         }))
                       : analystCards.map((a, idx) => ({
                           id: String(idx),
@@ -1537,16 +1606,18 @@ export default function DiligenceTerminal() {
                           argument: a.argument,
                           metric: undefined,
                           replyTo: undefined,
+                          runningConv: undefined,
+                          delta: undefined,
                         }))
                     ).map((speaker, idx) => {
                       const IconComp =
-                        speaker.name.includes("Valuation")
+                        speaker.name.includes("Damodaran") || speaker.name.includes("Valuation")
                           ? Calculator
-                          : speaker.name.includes("Disruptive")
+                          : speaker.name.includes("Wood") || speaker.name.includes("Disruptive")
                           ? Lightbulb
-                          : speaker.name.includes("Sentiment")
+                          : speaker.name.includes("Buffett") || speaker.name.includes("Sentiment")
                           ? Users
-                          : speaker.name.includes("Technical")
+                          : speaker.name.includes("Druckenmiller") || speaker.name.includes("Technical")
                           ? TrendingUp
                           : Scale;
                       return (
@@ -1587,6 +1658,14 @@ export default function DiligenceTerminal() {
                                 <span className="font-mono text-[12px] font-bold text-[#37F712] tabular-nums">
                                   {speaker.conviction}%
                                 </span>
+                                {typeof speaker.runningConv === "number" && (
+                                  <span className="font-mono text-[11px] text-[#A8A29E] tabular-nums">
+                                    → Council {speaker.runningConv}%
+                                    {typeof speaker.delta === "number" && speaker.delta !== 0
+                                      ? ` (${speaker.delta > 0 ? `+${speaker.delta}` : speaker.delta}%)`
+                                      : ""}
+                                  </span>
+                                )}
                               </div>
                               {speaker.metric && (
                                 <span className="font-mono text-[11px] text-[#A8A29E] tabular-nums">

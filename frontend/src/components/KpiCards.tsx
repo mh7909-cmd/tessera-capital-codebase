@@ -1,8 +1,9 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import {
   DollarSign, Calculator, BarChart3, Percent,
-  ShieldCheck, ShieldAlert, ShieldX, Banknote
+  ShieldCheck, ShieldAlert, ShieldX, Banknote, Loader2
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +14,25 @@ interface KpiCardsProps {
 }
 
 export default function KpiCards({ financials, fetchDate }: KpiCardsProps) {
+  const [visibleCount, setVisibleCount] = useState<number>(0);
+
+  useEffect(() => {
+    if (!financials) {
+      setVisibleCount(0);
+      return;
+    }
+    setVisibleCount(1);
+    const id = setInterval(() => {
+      setVisibleCount((prev) => {
+        if (prev >= 6) {
+          clearInterval(id);
+          return 6;
+        }
+        return prev + 1;
+      });
+    }, 450);
+    return () => clearInterval(id);
+  }, [financials]);
   const zVal = financials?.altman_z;
   const zZone: "Safe" | "Grey" | "Distress" | null =
     zVal !== undefined && zVal !== null
@@ -90,7 +110,10 @@ export default function KpiCards({ financials, fetchDate }: KpiCardsProps) {
 
   return (
     <div className="grid grid-cols-6 gap-3">
-      {cards.map((c) => (
+      {cards.map((c, idx) => {
+        const isRevealed = Boolean(financials) && idx < visibleCount;
+        const isPendingReveal = Boolean(financials) && idx >= visibleCount;
+        return (
         <Card
           key={c.label}
           className="bg-[#0B0F0B] border border-[#1E2A1E] ring-0 p-4 flex flex-col justify-between gap-2 shadow-none"
@@ -102,7 +125,7 @@ export default function KpiCards({ financials, fetchDate }: KpiCardsProps) {
             {c.icon}
           </div>
 
-          {c.value !== null ? (
+          {isRevealed && c.value !== null ? (
             <div className="flex items-center gap-2">
               <span className={`font-mono text-[28px] font-bold leading-none tabular-nums ${c.valColor}`}>
                 {c.value}
@@ -121,6 +144,14 @@ export default function KpiCards({ financials, fetchDate }: KpiCardsProps) {
                 </Badge>
               )}
             </div>
+          ) : isPendingReveal ? (
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-[#37F712]">
+                <Loader2 size={18} className="animate-spin" />
+                <span className="font-mono text-[13px] font-bold">Loading…</span>
+              </div>
+              <div className="text-[11px] text-[#A8A29E]">Auditing metric</div>
+            </div>
           ) : (
             <div className="space-y-0.5">
               <div className="font-mono text-[28px] font-bold text-[#555555] leading-none">—</div>
@@ -129,10 +160,11 @@ export default function KpiCards({ financials, fetchDate }: KpiCardsProps) {
           )}
 
           <div className="font-mono text-[11px] text-[#A8A29E]">
-            {financials ? `SEC EDGAR • Yahoo Finance • ${fetchDate}` : "SEC EDGAR • Yahoo Finance"}
+            {isRevealed ? `SEC EDGAR • Yahoo Finance • ${fetchDate}` : "SEC EDGAR • Yahoo Finance"}
           </div>
         </Card>
-      ))}
+        );
+      })}
     </div>
   );
 }
