@@ -65,9 +65,9 @@ def call_llm(
         model_name = "gpt-4.1"
         model_provider = "OPENAI"
 
-    # Use the High-Speed Llama 3.1 8B model for the YC Demo (Fastest Inference)
+    # Use active high-capacity NVIDIA NIM model for inference
     if os.getenv("NVIDIA_API_KEY") and not model_name_override:
-        model_name = "meta/llama-3.1-8b-instruct"
+        model_name = "mistralai/mistral-large-4-1t-a52b"
         model_provider = "NVIDIA"
 
     # Extract API keys from state if available
@@ -92,12 +92,17 @@ def call_llm(
         try:
             # Inject a strict JSON enforcement if using NVIDIA models to prevent markdown overrides
             if model_provider == "NVIDIA":
-                # Smart Crop: If prompt is too long (emails/transcripts), truncate to keep it focused
-                prompt_str = str(prompt.content if hasattr(prompt, 'content') else prompt)
-                if len(prompt_str) > 12000:
-                    prompt_str = prompt_str[:4000] + "\n...[Dossier Truncated for Speed]...\n" + prompt_str[-8000:]
-                
-                strict_prompt = prompt_str + "\n\nCRITICAL: Return ONLY a valid JSON object. No markdown, no preambles. Focus on the core SHORT thesis for FLY."
+                if hasattr(prompt, 'to_messages'):
+                    strict_prompt = prompt.to_messages()
+                elif isinstance(prompt, list):
+                    strict_prompt = prompt
+                elif hasattr(prompt, 'content'):
+                    strict_prompt = prompt
+                else:
+                    prompt_str = str(prompt)
+                    if len(prompt_str) > 12000:
+                        prompt_str = prompt_str[:4000] + "\n...[Dossier Truncated for Speed]...\n" + prompt_str[-8000:]
+                    strict_prompt = prompt_str + "\n\nCRITICAL: Return ONLY a valid JSON object. No markdown formatting, no conversational preambles."
             else:
                 strict_prompt = prompt
 

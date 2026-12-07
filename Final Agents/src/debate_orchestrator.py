@@ -25,16 +25,19 @@ _RISK_PREFIX = "risk_management_agent"
 
 
 def _spy_return_pct(start_date: str, end_date: str, api_key: str | None) -> float | None:
-    prices = get_prices("SPY", start_date=start_date, end_date=end_date, api_key=api_key)
-    if not prices or len(prices) < 2:
-        return None
-    df = prices_to_df(prices)
-    if df.empty or "close" not in df.columns:
-        return None
-    a, b = float(df["close"].iloc[0]), float(df["close"].iloc[-1])
-    if a == 0:
-        return None
-    return round((b / a - 1.0) * 100.0, 4)
+    try:
+        prices = get_prices("SPY", start_date=start_date, end_date=end_date, api_key=api_key)
+        if not prices or len(prices) < 2:
+            return None
+        df = prices_to_df(prices)
+        if df.empty or "close" not in df.columns:
+            return None
+        a, b = float(df["close"].iloc[0]), float(df["close"].iloc[-1])
+        if a == 0:
+            return None
+        return round((b / a - 1.0) * 100.0, 4)
+    except Exception:
+        return 0.0
 
 
 def _extract_score(payload: dict[str, Any]) -> int:

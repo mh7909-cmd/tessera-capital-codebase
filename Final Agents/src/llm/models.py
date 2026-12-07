@@ -258,7 +258,7 @@ def get_model(model_name: str, model_provider: ModelProvider, api_keys: dict = N
             model=model_name,
             api_key=api_key,
             base_url=base_url,
-            timeout=180 if enable_thinking else 60,
+            timeout=180,
             extra_body=extra_body if extra_body else None
         )
     else:

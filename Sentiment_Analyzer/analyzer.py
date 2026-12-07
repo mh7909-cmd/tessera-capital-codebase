@@ -13,7 +13,7 @@ class SentimentAnalyzer:
             api_key=self.api_key,
             timeout=20.0  # 20 second hard timeout so it gracefully fails instead of hanging forever
         )
-        self.model = "meta/llama-3.1-8b-instruct"
+        self.model = "mistralai/mistral-large-4-1t-a52b"
 
     def analyze_sentiment(self, ticker, name, twitter_data, reddit_data):
         """Analyzes sentiment for a stock using NVIDIA NIM, with fallback for no data."""

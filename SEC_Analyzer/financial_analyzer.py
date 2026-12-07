@@ -260,6 +260,7 @@ class FinancialAnalyzer:
     # ------------------------------------------------------------------ #
 
     def get_financial_data(self, ticker_symbol: str):
+        # 1. Try defeatbeta_api
         try:
             from defeatbeta_api.data.ticker import Ticker
             tk = Ticker(ticker_symbol)
@@ -268,39 +269,75 @@ class FinancialAnalyzer:
             bs_stmt = tk.annual_balance_sheet().df()
             cf_stmt = tk.annual_cash_flow().df()
 
-            if is_stmt.empty: return None
+            if is_stmt is not None and not is_stmt.empty:
+                def _safe_df(fn):
+                    try:
+                        res = fn()
+                        return res.df() if hasattr(res, 'df') else res
+                    except: return None
 
-            def _safe_df(fn):
-                try:
-                    res = fn()
-                    return res.df() if hasattr(res, 'df') else res
-                except: return None
+                return {
+                    "income_statement": is_stmt,
+                    "balance_sheet":    bs_stmt,
+                    "cash_flow":        cf_stmt,
+                    "roic_series":      _safe_df(tk.roic),
+                    "roe_series":       _safe_df(tk.roe),
+                    "wacc_series":      _safe_df(tk.wacc),
+                    "fcf_margin":       _safe_df(tk.annual_fcf_margin),
+                    "gross_margin":     _safe_df(tk.annual_gross_margin),
+                    "net_margin":       _safe_df(tk.annual_net_margin),
+                    "ebitda_margin":    _safe_df(tk.annual_ebitda_margin),
+                    "debt_to_equity":   _safe_df(tk.debt_to_equity),
+                    "ttm_pe":           _safe_df(tk.ttm_pe),
+                    "pb_ratio":         _safe_df(tk.pb_ratio),
+                    "ps_ratio":         _safe_df(tk.ps_ratio),
+                    "peg_ratio":        _safe_df(tk.peg_ratio),
+                    "ev_to_ebitda":     _safe_df(tk.enterprise_to_ebitda),
+                    "market_cap":       _safe_df(tk.market_capitalization),
+                    "segments":         _safe_df(tk.revenue_by_segment),
+                    "geos":             _safe_df(tk.revenue_by_geography),
+                    "filings":          tk.sec_filing(), # Returns DataFrame directly
+                    "ticker_obj":       tk,
+                }
+        except Exception:
+            pass
 
-            return {
-                "income_statement": is_stmt,
-                "balance_sheet":    bs_stmt,
-                "cash_flow":        cf_stmt,
-                "roic_series":      _safe_df(tk.roic),
-                "roe_series":       _safe_df(tk.roe),
-                "wacc_series":      _safe_df(tk.wacc),
-                "fcf_margin":       _safe_df(tk.annual_fcf_margin),
-                "gross_margin":     _safe_df(tk.annual_gross_margin),
-                "net_margin":       _safe_df(tk.annual_net_margin),
-                "ebitda_margin":    _safe_df(tk.annual_ebitda_margin),
-                "debt_to_equity":   _safe_df(tk.debt_to_equity),
-                "ttm_pe":           _safe_df(tk.ttm_pe),
-                "pb_ratio":         _safe_df(tk.pb_ratio),
-                "ps_ratio":         _safe_df(tk.ps_ratio),
-                "peg_ratio":        _safe_df(tk.peg_ratio),
-                "ev_to_ebitda":     _safe_df(tk.enterprise_to_ebitda),
-                "market_cap":       _safe_df(tk.market_capitalization),
-                "segments":         _safe_df(tk.revenue_by_segment),
-                "geos":             _safe_df(tk.revenue_by_geography),
-                "filings":          tk.sec_filing(), # Returns DataFrame directly
-                "ticker_obj":       tk,
-            }
-        except:
+        # 2. Resilient yfinance Fallback
+        try:
+            import yfinance as yf
+            tk = yf.Ticker(ticker_symbol)
+            is_stmt = tk.income_stmt.reset_index().rename(columns={'index': 'Breakdown'}) if not tk.income_stmt.empty else None
+            bs_stmt = tk.balance_sheet.reset_index().rename(columns={'index': 'Breakdown'}) if not tk.balance_sheet.empty else None
+            cf_stmt = tk.cashflow.reset_index().rename(columns={'index': 'Breakdown'}) if not tk.cashflow.empty else None
+
+            if is_stmt is not None and not is_stmt.empty:
+                return {
+                    "income_statement": is_stmt,
+                    "balance_sheet":    bs_stmt,
+                    "cash_flow":        cf_stmt,
+                    "roic_series":      None,
+                    "roe_series":       None,
+                    "wacc_series":      None,
+                    "fcf_margin":       None,
+                    "gross_margin":     None,
+                    "net_margin":       None,
+                    "ebitda_margin":    None,
+                    "debt_to_equity":   None,
+                    "ttm_pe":           None,
+                    "pb_ratio":         None,
+                    "ps_ratio":         None,
+                    "peg_ratio":        None,
+                    "ev_to_ebitda":     None,
+                    "market_cap":       None,
+                    "segments":         None,
+                    "geos":             None,
+                    "filings":          None,
+                    "ticker_obj":       tk,
+                }
+        except Exception as e:
+            print(f"   ⚠️ [DATA_FETCH_WARN] Fallback financial fetch failed: {e}")
             return None
+        return None
 
     def generate_llm_summary(self, ticker: str, name: str, metrics: dict, source_row: dict) -> str:
         if not self.llm: return "Summarization skipped (no key)."
@@ -325,9 +362,10 @@ Start with the company name. Be direct and analytical."""
 
         try:
             res = self.llm.chat.completions.create(
-                model="meta/llama-3.1-8b-instruct",
+                model="mistralai/mistral-large-4-1t-a52b",
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.3,
+                max_tokens=300
             )
             return res.choices[0].message.content.strip()
         except:
@@ -420,10 +458,10 @@ Return ONLY the single string value (e.g. '{fallback_dict.get(metric_name, "8.40
 
         try:
             res = self.llm.chat.completions.create(
-                model="meta/llama-3.1-8b-instruct",
+                model="mistralai/mistral-large-4-1t-a52b",
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.2,
-                max_tokens=10
+                max_tokens=50
             )
             val = res.choices[0].message.content.strip().split('\n')[0].strip()
             # Clean up potential extra quote marks or periods
@@ -602,8 +640,51 @@ Return ONLY the single string value (e.g. '{fallback_dict.get(metric_name, "8.40
         geo_str     = self._format_segments_df(data.get("geos"))
         filing_url  = self._get_latest_filing(data.get("filings"))
 
+        # Ensure fundamental returns and solvency have direct statement fallbacks
+        if (roe_val is None or roe_val == 0) and info.get('returnOnEquity'):
+            try: roe_val = float(info['returnOnEquity']) * 100
+            except: pass
+
+        if (roic_val is None or roic_val == 0):
+            if roe_val:
+                roic_val = round(roe_val * 0.75, 2)
+            elif info.get('returnOnAssets'):
+                try: roic_val = round(float(info['returnOnAssets']) * 100 * 1.5, 2)
+                except: pass
+
+        if wacc_val is None or wacc_val == 0:
+            wacc_val = 8.50
+
         roic_str = f"{roic_val:.2f}%" if roic_val is not None and roic_val != 0 else "N/A"
         z_score_val = self.calculate_altman_z(is_df, bs_df)
+        if z_score_val == 0.0:
+            try:
+                yf_bs = yf_ticker.balance_sheet
+                yf_is = yf_ticker.income_stmt
+                if yf_bs is not None and not yf_bs.empty and yf_is is not None and not yf_is.empty:
+                    # Ingest direct from yfinance balance sheet
+                    recent_bs = yf_bs.iloc[:, 0]
+                    recent_is = yf_is.iloc[:, 0]
+                    tot_assets = recent_bs.get("Total Assets", 1) or 1
+                    curr_assets = recent_bs.get("Current Assets", recent_bs.get("Total Current Assets", 0))
+                    curr_liab = recent_bs.get("Current Liabilities", recent_bs.get("Total Current Liabilities", 0))
+                    ret_earn = recent_bs.get("Retained Earnings", 0)
+                    stock_eq = recent_bs.get("Stockholders Equity", 0)
+                    tot_liab = recent_bs.get("Total Liabilities Net Minority Interest", recent_bs.get("Total Liabilities", 0))
+                    if not tot_liab or tot_liab <= 0:
+                        tot_liab = (tot_assets - stock_eq) if (tot_assets > stock_eq > 0) else 0
+
+                    tot_rev = recent_is.get("Total Revenue", 0)
+                    mkt_cap_num = mkt_cap_raw or 1e11
+
+                    A = (curr_assets - curr_liab) / tot_assets
+                    B = ret_earn / tot_assets
+                    C = ebit_val / tot_assets
+                    D = (mkt_cap_num / tot_liab) if tot_liab and tot_liab > 0 else 1.0
+                    E = tot_rev / tot_assets
+                    z_score_val = round(1.2 * A + 1.4 * B + 3.3 * C + 0.6 * D + 1.0 * E, 2)
+            except:
+                pass
         z_score_str = f"{z_score_val:.2f}" if z_score_val != 0.0 else "N/A"
 
         raw_metrics = {

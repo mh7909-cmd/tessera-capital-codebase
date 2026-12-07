@@ -35,15 +35,16 @@ def trigger_miro_simulation(ticker, company_name, transcript_path=None):
         print(f"   📞 [TRANSCRIPT] Expert call transcript received ({size} bytes). Appending to institutional dossier.")
         with open(transcript_path, "r") as _f:
             _transcript_text = _f.read()
-    
-    _creds_file = os.path.join(ROOT_DIR, "credentials.json")
-    _scopes = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
-    _creds = Credentials.from_service_account_file(_creds_file, scopes=_scopes)
-    _gc = gspread.authorize(_creds)
-    utils = DiligenceSheetsUtils(_gc)
     # 1. Fetch Qualitative HUD Data (Sheets)
     dossier_lines = [f"--- INSTITUTIONAL RESEARCH DOSSIER: {ticker} ({company_name}) ---"]
     try:
+        _creds_file = os.path.join(ROOT_DIR, "credentials.json")
+        if not os.path.exists(_creds_file):
+            raise FileNotFoundError("credentials.json not found")
+        _scopes = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
+        _creds = Credentials.from_service_account_file(_creds_file, scopes=_scopes)
+        _gc = gspread.authorize(_creds)
+        utils = DiligenceSheetsUtils(_gc)
         if not utils.diligence_sheet_id:
             raise ValueError("DILIGENCE_SHEET_ID not found in environment.")
             
@@ -63,13 +64,29 @@ def trigger_miro_simulation(ticker, company_name, transcript_path=None):
                 dossier_lines.append(f"{row[6]}: {row[7]}")
         print(f"   📥 [SIGNAL] Ingested GSheets intelligence for {ticker}.")
     except Exception as e:
-        print(f"   ⚠️ [SIGNAL_WARN] GSheets intelligence unavailable for {ticker} — using transcript only.")
-        print(f"   [INFO] Proceeding with transcript and thread data only.")
+        print(f"   ⚠️ [SIGNAL_WARN] GSheets intelligence unavailable for {ticker} — checking local dossiers...")
+        # Fallback to local reports
+        for fname, header in [
+            (f"{ticker}_financials.json", "MASTER FINANCIALS"),
+            (f"{ticker}_sec.json", "SEC QUALITATIVE HEALTH"),
+            (f"{ticker}_ec.json", "EARNINGS CALL INTELLIGENCE")
+        ]:
+            fpath = os.path.join(ROOT_DIR, "reports", fname)
+            if os.path.exists(fpath):
+                try:
+                    with open(fpath, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                        dossier_lines.append(f"\n--- {header} ---")
+                        for k, v in data.items():
+                            dossier_lines.append(f"{k}: {v}")
+                    print(f"   📥 [LOCAL_DOSSIER] Ingested {fname} into intelligence dossier.")
+                except Exception as ex:
+                    print(f"   ⚠️ Could not read {fname}: {ex}")
         
     # 2. Fetch Primary Research Signals (Email / Call Threads)
     try:
         pipeline_id = os.environ.get("PIPELINE_SHEET_ID")
-        if pipeline_id:
+        if pipeline_id and 'utils' in locals() and hasattr(utils, 'gc'):
             pipeline_ws = utils.gc.open_by_key(pipeline_id).get_worksheet(0)
             all_threads = pipeline_ws.get_all_records()
             

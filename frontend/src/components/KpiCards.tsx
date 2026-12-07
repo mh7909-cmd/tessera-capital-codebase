@@ -30,7 +30,7 @@ export default function KpiCards({ financials, fetchDate }: KpiCardsProps) {
         }
         return prev + 1;
       });
-    }, 450);
+    }, 900);
     return () => clearInterval(id);
   }, [financials]);
   const zVal = financials?.altman_z;

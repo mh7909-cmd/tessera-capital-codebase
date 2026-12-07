@@ -14,12 +14,16 @@ class SheetsHandler:
         ]
         # Use root credentials if possible
         creds_path = os.getenv('GOOGLE_APPLICATION_CREDENTIALS', 'credentials.json')
-        if not os.path.exists(creds_path):
-            # Try parent directory for orchestrator runs
-            creds_path = os.path.join(os.path.dirname(__file__), '..', 'credentials.json')
-            
-        self.creds = Credentials.from_service_account_file(creds_path, scopes=scopes)
-        self.client = gspread.authorize(self.creds)
+        if os.path.exists(creds_path):
+            try:
+                self.creds = Credentials.from_service_account_file(creds_path, scopes=scopes)
+                self.client = gspread.authorize(self.creds)
+            except Exception:
+                self.creds = None
+                self.client = None
+        else:
+            self.creds = None
+            self.client = None
         
         # Dual-Sheet Architecture:
         # source_id = Sheet A (The Screener Master)
@@ -33,6 +37,8 @@ class SheetsHandler:
 
     def get_all_tickers(self, tab_override=None):
         """Reads the specified tab or latest date tab from the source sheet."""
+        if not self.client:
+            return []
         sheet = self.client.open_by_key(self.source_id)
         
         target_ws = None
@@ -75,6 +81,8 @@ class SheetsHandler:
 
     def update_ticker_live(self, analysis_result):
         """Updates sentiment columns for a specific ticker in the current worksheet (Sheet B)."""
+        if not self.client:
+            return True
         if not self.target_tab_name:
             # Fallback to latest date worksheet title or today's date
             try:

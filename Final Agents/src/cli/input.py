@@ -73,18 +73,30 @@ def parse_tickers(tickers_arg: str | None) -> list[str]:
 
 
 def select_analysts(flags: dict | None = None) -> list[str]:
-    # Always use all analysts per user request
-    choices = [a[1] for a in ANALYST_ORDER]
-    
+    # Check if specific analysts were provided via CLI
+    if flags and flags.get("analysts"):
+        chosen = [a.strip() for a in str(flags["analysts"]).split(",") if a.strip()]
+        if chosen:
+            print(f"\nUsing {Fore.GREEN}selected analysts{Style.RESET_ALL}: {', '.join(chosen)}\n")
+            return chosen
+
+    # If --analysts-all is explicitly requested
+    if flags and flags.get("analysts_all"):
+        choices = [a[1] for a in ANALYST_ORDER]
+        print(f"\nUsing {Fore.GREEN}all analysts{Style.RESET_ALL} (Full Committee Sweep)\n")
+        return choices
+
+    # Fast, focused high-conviction core committee for NYU student investor desk
+    core_committee = ["valuation_lead", "disruptive_innovation_analyst", "sentiment_analyst", "technical_analyst", "deep_value_analyst"]
     print(
-        f"\nUsing {Fore.GREEN}all analysts{Style.RESET_ALL}: {', '.join(Fore.CYAN + c.title().replace('_', ' ') + Style.RESET_ALL for c in choices)} (Auto-selected)\n"
+        f"\nUsing {Fore.GREEN}NYU Diligence Committee{Style.RESET_ALL}: {', '.join(Fore.CYAN + c.title().replace('_', ' ') + Style.RESET_ALL for c in core_committee)}\n"
     )
-    return choices
+    return core_committee
 
 
 def select_model(use_ollama: bool, model_flag: str | None = None) -> tuple[str, str]:
-    # Default to 'hella fast' free NVIDIA NIM model (8B for maximum reliability and speed)
-    model_name = "meta/llama-3.1-8b-instruct"
+    # Default to active free NVIDIA NIM model (Mistral Large for maximum reasoning and reliability)
+    model_name = "mistralai/mistral-large-4-1t-a52b"
     model_provider = ModelProvider.NVIDIA.value
 
     # Override if flag is provided

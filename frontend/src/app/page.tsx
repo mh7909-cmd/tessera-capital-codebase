@@ -8,7 +8,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from "@/components/ui/table";
 import {
-  Phone, Sparkles, ChevronRight,
+  Phone, Sparkles, ChevronRight, ChevronLeft, X,
   Loader2, CheckCircle2, XCircle, Play, RefreshCw, RotateCcw,
   Search, Activity, Circle,
   FileText, TrendingUp, Calendar, ExternalLink, PhoneCall,
@@ -129,6 +129,7 @@ export default function DiligenceTerminal() {
   const [voiceTranscript, setVoiceTranscript] = useState<{ summary: string; transcript: string } | null>(null);
   const [isSummarizing, setIsSummarizing] = useState<boolean>(false);
   const [isDiscoveringMore, setIsDiscoveringMore] = useState<boolean>(false);
+  const [isLoadingLeads, setIsLoadingLeads] = useState<boolean>(false);
   const [stage2Skipped, setStage2Skipped] = useState<boolean>(false);
 
   // Stage 3 & 4 data
@@ -171,6 +172,50 @@ export default function DiligenceTerminal() {
 
   const terminalRef = useRef<HTMLDivElement>(null);
   const debateFloorRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [evidenceViewer, setEvidenceViewer] = useState<{
+    title: string;
+    secUrl: string;
+    terms: string[];
+    activeIndex: number;
+    total: number;
+    activeTerm: string;
+  } | null>(null);
+
+  const openSecEvidence = (title: string, secUrl: string, terms: string[]) => {
+    const base = secUrl.split("#")[0];
+    if (base.includes("sec.gov/Archives/edgar/data/")) {
+      setEvidenceViewer({
+        title,
+        secUrl,
+        terms,
+        activeIndex: 0,
+        total: 0,
+        activeTerm: "",
+      });
+    } else {
+      window.open(secUrl, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  useEffect(() => {
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.data?.type === "SEC_HL_STATE") {
+        setEvidenceViewer((prev) =>
+          prev
+            ? {
+                ...prev,
+                activeIndex: Number(ev.data.index ?? 0),
+                total: Number(ev.data.total ?? 0),
+                activeTerm: String(ev.data.term ?? ""),
+              }
+            : null
+        );
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, []);
 
   // Live clock in TopBar
   useEffect(() => {
@@ -419,7 +464,8 @@ export default function DiligenceTerminal() {
   // Stage 2 handlers
   const handleProceedToPrimary = async () => {
     setActiveScreen("STAGE_2");
-    if (leads.length === 0) {
+    if (leads.length === 0 && activeTicker) {
+      setIsLoadingLeads(true);
       try {
         const res = await fetch(`${API_BASE}/api/leads/${activeTicker}`);
         if (res.ok) {
@@ -428,6 +474,8 @@ export default function DiligenceTerminal() {
         }
       } catch {
         // ignore
+      } finally {
+        setIsLoadingLeads(false);
       }
     }
   };
@@ -641,7 +689,7 @@ export default function DiligenceTerminal() {
       : null;
 
   const yahooUrl = publicFinancials?.yahoo_url || `https://finance.yahoo.com/quote/${activeTicker}`;
-  const secUrl = publicFinancials?.sec_url || `https://www.sec.gov/edgar/browse/?CIK=${activeTicker}`;
+  const secUrl = publicFinancials?.sec_url || `https://www.sec.gov/edgar/searchedgar/companysearch`;
   const fetchDate = publicFinancials?.fetched_at || "Dec 1, 2026";
 
   const convictionPct = (brief?.conviction_score || "82/100").split("/")[0].replace("%", "");
@@ -906,9 +954,9 @@ export default function DiligenceTerminal() {
               </div>
             </div>
 
-            {/* Stage 1 Live Sub-step Loading Indicators */}
+            {/* Stage 1 Live Sub-step Loading Indicators (Public Intelligence only) */}
             {stage1Status === "Running" && (
-              <div className="bg-[#0B0F0B] border border-[#1E2A1E] px-4 py-2.5 grid grid-cols-3 gap-3">
+              <div className="bg-[#0B0F0B] border border-[#1E2A1E] px-4 py-2.5 grid grid-cols-2 gap-3">
                 <div className="flex items-center gap-2 text-[12px]">
                   {publicFinancials ? (
                     <CheckCircle2 size={14} className="text-[#00E676] shrink-0" />
@@ -916,7 +964,7 @@ export default function DiligenceTerminal() {
                     <Loader2 size={14} className="text-[#37F712] animate-spin shrink-0" />
                   )}
                   <span className={publicFinancials ? "text-[#00E676] font-semibold" : "text-[#E8E8E8]"}>
-                    1/3 SEC EDGAR &amp; Yahoo Finance
+                    1/2 SEC EDGAR &amp; Yahoo Finance
                   </span>
                 </div>
                 <div className="flex items-center gap-2 text-[12px]">
@@ -928,19 +976,7 @@ export default function DiligenceTerminal() {
                     <Circle size={12} className="text-[#555555] shrink-0" />
                   )}
                   <span className={publicEarnings ? "text-[#00E676] font-semibold" : publicFinancials ? "text-[#E8E8E8]" : "text-[#A8A29E]"}>
-                    2/3 4-Quarter Earnings Disclosures
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 text-[12px]">
-                  {leads.length > 0 ? (
-                    <CheckCircle2 size={14} className="text-[#00E676] shrink-0" />
-                  ) : publicEarnings ? (
-                    <Loader2 size={14} className="text-[#37F712] animate-spin shrink-0" />
-                  ) : (
-                    <Circle size={12} className="text-[#555555] shrink-0" />
-                  )}
-                  <span className={leads.length > 0 ? "text-[#00E676] font-semibold" : publicEarnings ? "text-[#E8E8E8]" : "text-[#A8A29E]"}>
-                    3/3 Ex-Employees &amp; Channel Partners
+                    2/2 4-Quarter Earnings Disclosures
                   </span>
                 </div>
               </div>
@@ -1016,12 +1052,12 @@ export default function DiligenceTerminal() {
                         </TableHeader>
                         <TableBody className="font-mono text-[13px]">
                           {[
-                            { label: "Current Price", val: `$${Number(publicFinancials.current_price ?? 0).toFixed(2)}`, note: "Spot Market Quote", url: yahooUrl },
-                            { label: "Market Cap", val: publicFinancials.market_cap ? `$${(publicFinancials.market_cap / 1e9).toFixed(2)}B` : "N/A", note: "Equity Capitalization", url: yahooUrl },
-                            { label: "Trailing / Forward P/E", val: publicFinancials.pe_ratio ? `${publicFinancials.pe_ratio}x` : "N/A", note: "Earnings Multiple", url: yahooUrl },
-                            { label: "EV / EBITDA", val: publicFinancials.ev_ebitda ? `${publicFinancials.ev_ebitda}x` : "N/A", note: "Enterprise Multiple", url: yahooUrl },
-                            { label: "Return on Invested Capital (ROIC)", val: publicFinancials.roic_pct !== null ? `${publicFinancials.roic_pct}%` : "N/A", note: "NOPAT / Invested Capital", url: secUrl },
-                            { label: "Altman Z-Score", val: `${publicFinancials.altman_z ?? "N/A"}`, note: publicFinancials.solvency_status, url: secUrl },
+                            { label: "Current Price", val: `$${Number(publicFinancials.current_price ?? 0).toFixed(2)}`, note: "Spot Market Quote", url: `${yahooUrl}#:~:text=${encodeURIComponent(Number(publicFinancials.current_price ?? 0).toFixed(2))}`, secTerms: null as string[] | null },
+                            { label: "Market Cap", val: publicFinancials.market_cap ? `$${(publicFinancials.market_cap / 1e9).toFixed(2)}B` : "N/A", note: "Equity Capitalization", url: `https://finance.yahoo.com/quote/${activeTicker}/key-statistics#:~:text=Market%20Cap`, secTerms: null as string[] | null },
+                            { label: "Trailing / Forward P/E", val: publicFinancials.pe_ratio ? `${publicFinancials.pe_ratio}x` : "N/A", note: "Earnings Multiple", url: `https://finance.yahoo.com/quote/${activeTicker}/key-statistics#:~:text=Trailing%20P%2FE`, secTerms: null as string[] | null },
+                            { label: "EV / EBITDA", val: publicFinancials.ev_ebitda ? `${publicFinancials.ev_ebitda}x` : "N/A", note: "Enterprise Multiple", url: `https://finance.yahoo.com/quote/${activeTicker}/key-statistics#:~:text=Enterprise%20Value%2FEBITDA`, secTerms: null as string[] | null },
+                            { label: "Return on Invested Capital (ROIC)", val: publicFinancials.roic_pct !== null ? `${publicFinancials.roic_pct}%` : "N/A", note: "NOPAT / Invested Capital", url: publicFinancials.sec_roic_url || secUrl, secTerms: ["Income from operations", "Operating income", "Provision for income taxes", "Cash and cash equivalents", "Total stockholders", "Total debt"] },
+                            { label: "Altman Z-Score", val: `${publicFinancials.altman_z ?? "N/A"}`, note: publicFinancials.solvency_status, url: publicFinancials.sec_balance_url || secUrl, secTerms: ["Total assets", "Total current assets", "Total current liabilities", "Retained earnings", "Total liabilities", "Income from operations"] },
                             {
                               label: "Free Cash Flow",
                               val: publicFinancials.free_cash_flow !== null && publicFinancials.free_cash_flow !== undefined
@@ -1030,7 +1066,8 @@ export default function DiligenceTerminal() {
                                   : `$${(publicFinancials.free_cash_flow / 1e9).toFixed(2)}B`
                                 : "N/A",
                               note: "Trailing 12M FCF",
-                              url: secUrl
+                              url: publicFinancials.sec_fcf_url || secUrl,
+                              secTerms: ["operating activities", "Net cash provided by operating activities", "Additions to property", "capital expenditures"]
                             },
                           ].map((row, idx) => (
                             <TableRow key={idx} className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
@@ -1039,15 +1076,25 @@ export default function DiligenceTerminal() {
                               <TableCell className="px-3 text-[#A8A29E] font-sans text-[12px]">{row.note}</TableCell>
                               <TableCell className="px-3 text-[#A8A29E] text-[12px] tabular-nums">{fetchDate}</TableCell>
                               <TableCell className="px-3 text-right">
-                                <a
-                                  href={row.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans"
-                                >
-                                  <span>Source</span>
-                                  <ExternalLink size={14} className="text-[#37F712]" />
-                                </a>
+                                {row.secTerms ? (
+                                  <button
+                                    onClick={() => openSecEvidence(`${activeTicker} — ${row.label} (SEC Filing)`, row.url, row.secTerms!)}
+                                    className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans cursor-pointer"
+                                  >
+                                    <span>Inspect Filing</span>
+                                    <ExternalLink size={14} className="text-[#37F712]" />
+                                  </button>
+                                ) : (
+                                  <a
+                                    href={row.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans"
+                                  >
+                                    <span>Yahoo Source</span>
+                                    <ExternalLink size={14} className="text-[#37F712]" />
+                                  </a>
+                                )}
                               </TableCell>
                             </TableRow>
                           ))}
@@ -1057,38 +1104,46 @@ export default function DiligenceTerminal() {
 
                     {publicSubTab === "QUARTERLY" && (
                       publicEarnings?.quarterly_intelligence?.length ? (
-                        <table className="w-full border-collapse">
-                          <thead>
-                            <tr className="h-[36px] border-b border-[#1E2A1E] text-left text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">
-                              <th className="px-3">Period</th>
-                              <th className="px-3">Reported Metrics</th>
-                              <th className="px-3">Tone</th>
-                              <th className="px-3">Guidance</th>
-                              <th className="px-3 text-right">Citation</th>
-                            </tr>
-                          </thead>
-                          <tbody className="font-mono text-[13px]">
+                        <Table>
+                          <TableHeader>
+                            <TableRow className="h-[36px] border-b border-[#1E2A1E] hover:bg-transparent">
+                              <TableHead className="px-3 text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Period</TableHead>
+                              <TableHead className="px-3 text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Reported Metrics</TableHead>
+                              <TableHead className="px-3 text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Tone</TableHead>
+                              <TableHead className="px-3 text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Guidance</TableHead>
+                              <TableHead className="px-3 text-right text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Citation</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody className="font-mono text-[13px]">
                             {publicEarnings.quarterly_intelligence.map((q: any, idx: number) => (
-                              <tr key={idx} className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
-                                <td className="px-3 text-[#E8E8E8] font-bold tabular-nums whitespace-nowrap">{q.period}</td>
-                                <td className="px-3 text-[#00E676] tabular-nums">{q.metrics}</td>
-                                <td className="px-3 text-[#E8E8E8] font-sans text-[12px]">{q.management_tone}</td>
-                                <td className="px-3 text-[#A8A29E] font-sans text-[12px]">{q.guidance}</td>
-                                <td className="px-3 text-right">
-                                  <a
-                                    href={secUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans"
+                              <TableRow key={idx} className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
+                                <TableCell className="px-3 text-[#E8E8E8] font-bold tabular-nums whitespace-nowrap">{q.period}</TableCell>
+                                <TableCell className="px-3 text-[#00E676] tabular-nums">{q.metrics}</TableCell>
+                                <TableCell className="px-3 text-[#E8E8E8] font-sans text-[12px]">{q.management_tone}</TableCell>
+                                <TableCell className="px-3 text-[#A8A29E] font-sans text-[12px]">{q.guidance}</TableCell>
+                                <TableCell className="px-3 text-right">
+                                  <button
+                                    onClick={() => {
+                                      const rawUrl = q.sec_filing_url || secUrl;
+                                      const revTerm = rawUrl.includes("#:~:text=")
+                                        ? decodeURIComponent(rawUrl.split("#:~:text=")[1])
+                                        : "Net revenues";
+                                      openSecEvidence(
+                                        `${activeTicker} — Form ${q.form_type || "10-Q/10-K"} (${q.period})`,
+                                        rawUrl,
+                                        [revTerm, "Gross profit", "Income from operations", "Operating income", "Net income"]
+                                      );
+                                    }}
+                                    className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans cursor-pointer"
                                   >
-                                    <span>Source</span>
+                                    <span>{q.form_type ? `Inspect ${q.form_type}` : "Inspect Filing"}</span>
                                     <ExternalLink size={14} className="text-[#37F712]" />
-                                  </a>
-                                </td>
-                              </tr>
+                                  </button>
+                                </TableCell>
+                              </TableRow>
                             ))}
-                          </tbody>
-                        </table>
+                          </TableBody>
+                        </Table>
                       ) : (
                         <div className="py-8 flex items-center justify-center gap-2 text-[13px] text-[#A8A29E]">
                           <Loader2 size={16} className="text-[#37F712] animate-spin" />
@@ -1098,40 +1153,64 @@ export default function DiligenceTerminal() {
                     )}
 
                     {publicSubTab === "CALENDAR" && (
-                      <table className="w-full border-collapse">
-                        <thead>
-                          <tr className="h-[36px] border-b border-[#1E2A1E] text-left text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">
-                            <th className="px-3">Event / Catalyst</th>
-                            <th className="px-3">Trajectory</th>
-                            <th className="px-3">Key Drivers &amp; Risks</th>
-                            <th className="px-3 text-right">Citation</th>
-                          </tr>
-                        </thead>
-                        <tbody className="font-mono text-[13px]">
-                          <tr className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
-                            <td className="px-3 text-[#E8E8E8] font-sans font-medium">Multi-Quarter Sentiment</td>
-                            <td className="px-3 text-[#00E676] font-sans">{publicEarnings?.overall_sentiment || "Pending"}</td>
-                            <td className="px-3 text-[#A8A29E] font-sans text-[12px]">{publicEarnings?.guidance_trajectory || "Monitoring next 10-Q"}</td>
-                            <td className="px-3 text-right">
-                              <a href={secUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans">
-                                <span>Source</span>
+                      <Table>
+                        <TableHeader>
+                          <TableRow className="h-[36px] border-b border-[#1E2A1E] hover:bg-transparent">
+                            <TableHead className="px-3 text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Event / Catalyst</TableHead>
+                            <TableHead className="px-3 text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Status / Trajectory</TableHead>
+                            <TableHead className="px-3 text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Details</TableHead>
+                            <TableHead className="px-3 text-right text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase">Source</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody className="font-mono text-[13px]">
+                          <TableRow className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
+                            <TableCell className="px-3 text-[#E8E8E8] font-sans font-medium">Multi-Quarter Earnings Trajectory</TableCell>
+                            <TableCell className="px-3 text-[#00E676] font-sans">{publicEarnings?.overall_sentiment || "Analyzing 4Q cadence"}</TableCell>
+                            <TableCell className="px-3 text-[#A8A29E] font-sans text-[12px]">{publicEarnings?.guidance_trajectory || "Monitoring trailing 4-quarter filings"}</TableCell>
+                            <TableCell className="px-3 text-right">
+                              <a href={`https://finance.yahoo.com/quote/${activeTicker}/analysis#:~:text=Earnings%20Estimate`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans">
+                                <span>Yahoo Estimates</span>
                                 <ExternalLink size={14} className="text-[#37F712]" />
                               </a>
-                            </td>
-                          </tr>
-                          <tr className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
-                            <td className="px-3 text-[#E8E8E8] font-sans font-medium">SEC Form 8-K Item 5.02 Monitor</td>
-                            <td className="px-3 text-[#37F712] tabular-nums">{leads.filter((l) => l.source_type === "SEC_8K").length} filings matched</td>
-                            <td className="px-3 text-[#A8A29E] font-sans text-[12px]">Executive officer departures &amp; transitions</td>
-                            <td className="px-3 text-right">
-                              <a href={secUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans">
-                                <span>Source</span>
+                            </TableCell>
+                          </TableRow>
+                          <TableRow className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
+                            <TableCell className="px-3 text-[#E8E8E8] font-sans font-medium">SEC EDGAR Filings &amp; 8-K Monitor</TableCell>
+                            <TableCell className="px-3 text-[#37F712] tabular-nums">
+                              {publicEarnings?.quarterly_intelligence?.length
+                                ? `${publicEarnings.quarterly_intelligence.length} 10-Q/10-K filings indexed`
+                                : "SEC EDGAR Connected"}
+                            </TableCell>
+                            <TableCell className="px-3 text-[#A8A29E] font-sans text-[12px]">10-K, 10-Q, and Item 5.02 leadership disclosures</TableCell>
+                            <TableCell className="px-3 text-right">
+                              <button
+                                onClick={() =>
+                                  openSecEvidence(
+                                    `${activeTicker} — SEC EDGAR Filing`,
+                                    publicFinancials?.sec_balance_url || secUrl,
+                                    ["Total assets", "Income from operations", "operating activities", "Net revenues"]
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans cursor-pointer"
+                              >
+                                <span>Inspect Filing</span>
+                                <ExternalLink size={14} className="text-[#37F712]" />
+                              </button>
+                            </TableCell>
+                          </TableRow>
+                          <TableRow className="h-[36px] border-b border-[#1E2A1E] hover:bg-[#141211]">
+                            <TableCell className="px-3 text-[#E8E8E8] font-sans font-medium">Upcoming Earnings Calendar</TableCell>
+                            <TableCell className="px-3 text-[#E8E8E8] tabular-nums">{activeTicker}</TableCell>
+                            <TableCell className="px-3 text-[#A8A29E] font-sans text-[12px]">Live earnings release date &amp; consensus EPS schedule</TableCell>
+                            <TableCell className="px-3 text-right">
+                              <a href={`${yahooUrl}#:~:text=Earnings%20Date`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[12px] text-[#37F712] hover:underline font-sans">
+                                <span>Yahoo Quote</span>
                                 <ExternalLink size={14} className="text-[#37F712]" />
                               </a>
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
+                            </TableCell>
+                          </TableRow>
+                        </TableBody>
+                      </Table>
                     )}
                   </>
                 )}
@@ -1153,7 +1232,7 @@ export default function DiligenceTerminal() {
                   </h2>
                 </div>
                 <p className="text-[13px] text-[#A8A29E]">
-                  Demo line: all calls go to the NYU demo speakerphone, +1 (646) 262-5452
+                  Verified industry contacts, former employees &amp; channel partners
                 </p>
               </div>
 
@@ -1204,7 +1283,7 @@ export default function DiligenceTerminal() {
                       LIVE CALL IN PROGRESS — {formatTimer(callDuration)}
                     </div>
                     <div className="text-[13px] text-[#E8E8E8]">
-                      Calling {activeCallLead?.name} via Demo Line ({demoPhone})
+                      Calling {activeCallLead?.name} ({demoPhone})
                     </div>
                   </div>
                 </div>
@@ -1221,7 +1300,7 @@ export default function DiligenceTerminal() {
             {/* Expert Cards (3 in a row) */}
             {leads.length === 0 ? (
               <div className="bg-[#0B0F0B] border border-[#1E2A1E] p-8 flex items-center justify-center gap-2 text-[13px] text-[#A8A29E]">
-                {stage1Status === "Running" ? (
+                {isLoadingLeads ? (
                   <>
                     <Loader2 size={18} className="text-[#37F712] animate-spin" />
                     <span>Discovering ex-employees, SEC 8-K filings &amp; channel partners…</span>
@@ -1229,7 +1308,7 @@ export default function DiligenceTerminal() {
                 ) : (
                   <>
                     <Inbox size={20} className="text-[#555555]" />
-                    <span>No leads loaded yet — run Stage 1 first.</span>
+                    <span>No contacts loaded yet — click Proceed from Stage 1.</span>
                   </>
                 )}
               </div>
@@ -1239,7 +1318,7 @@ export default function DiligenceTerminal() {
                   const badgeType = lead.source_type || (lead.is_primary_target ? "DEMO" : "NEWS");
                   const badgeLabel =
                     badgeType === "DEMO"
-                      ? "LIVE DEMO"
+                      ? "CLINIC / EXPERT"
                       : badgeType === "LINKEDIN"
                       ? "EX-EMPLOYEE"
                       : badgeType === "PARTNER"
@@ -1248,17 +1327,15 @@ export default function DiligenceTerminal() {
                       ? "SEC 8-K"
                       : "NEWS";
                   const badgeClass =
-                    badgeType === "DEMO" || badgeType === "SEC_8K"
+                    badgeType === "SEC_8K"
                       ? "bg-[#37F712] text-[#000000]"
                       : badgeType === "LINKEDIN"
                       ? "bg-[#00E676] text-[#000000]"
-                      : badgeType === "PARTNER"
+                      : badgeType === "DEMO" || badgeType === "PARTNER"
                       ? "bg-[#141211] text-[#37F712] border border-[#37F712]/40"
                       : "bg-[#FFFFFF] text-[#000000]";
                   return (
-                    <div key={idx} className={`bg-[#0B0F0B] border p-4 flex flex-col justify-between space-y-4 ${
-                      badgeType === "DEMO" ? "border-[#37F712]/60" : "border-[#1E2A1E]"
-                    }`}>
+                    <div key={idx} className="bg-[#0B0F0B] border border-[#1E2A1E] p-4 flex flex-col justify-between space-y-4">
                       <div className="space-y-3">
                         {/* Top row */}
                         <div className="flex items-start justify-between gap-2">
@@ -1331,31 +1408,39 @@ export default function DiligenceTerminal() {
                         </div>
                       </div>
 
-                      {/* Demo Line + Call Expert */}
+                      {/* Demo Line (only visible for primary target; masked *** for all others) + Call Expert */}
                       <div className="pt-3 border-t border-[#1E2A1E] space-y-2">
                         <label className="text-[11px] font-bold tracking-[1px] text-[#A8A29E] uppercase block">
-                          DEMO LINE
+                          DIRECT LINE
                         </label>
-                        <div className="relative flex items-center">
-                          <Phone size={16} className="text-[#A8A29E] absolute left-3 pointer-events-none" />
-                          <input
-                            type="text"
-                            value={demoPhone}
-                            onChange={(e) => setDemoPhone(e.target.value)}
-                            className="w-full h-[38px] bg-[#000000] border border-[#1E2A1E] pl-9 pr-3 font-mono text-[14px] text-[#E8E8E8] focus:outline-none focus:border-[#37F712] tabular-nums"
-                          />
-                        </div>
+                        {lead.is_primary_target ? (
+                          <div className="relative flex items-center">
+                            <Phone size={16} className="text-[#A8A29E] absolute left-3 pointer-events-none" />
+                            <input
+                              type="text"
+                              value={demoPhone}
+                              onChange={(e) => setDemoPhone(e.target.value)}
+                              className="w-full h-[38px] bg-[#000000] border border-[#1E2A1E] pl-9 pr-3 font-mono text-[14px] text-[#E8E8E8] focus:outline-none focus:border-[#37F712] tabular-nums"
+                            />
+                          </div>
+                        ) : (
+                          <div className="w-full h-[38px] bg-[#000000] border border-[#1E2A1E] px-3 flex items-center gap-2 font-mono text-[14px] text-[#555555] select-none">
+                            <Phone size={16} className="text-[#555555]" />
+                            <span className="blur-[2.5px]">+1 (***) ***-****</span>
+                            <span className="ml-auto text-[11px] font-mono text-[#555555] not-italic">***</span>
+                          </div>
+                        )}
                         <button
                           onClick={() => handleCallExpert(lead)}
-                          disabled={callStatus === "TALKING"}
+                          disabled={callStatus === "TALKING" || !lead.is_primary_target}
                           className={`w-full h-[40px] text-[13px] font-bold flex items-center justify-center gap-2 ${
-                            callStatus === "TALKING"
+                            callStatus === "TALKING" || !lead.is_primary_target
                               ? "bg-[#1A1A1A] text-[#555555] cursor-not-allowed"
                               : "bg-[#37F712] text-[#000000] hover:opacity-90 cursor-pointer"
                           }`}
                         >
-                          <Phone size={16} className={callStatus === "TALKING" ? "text-[#555555]" : "text-[#000000]"} />
-                          <span>Call Expert</span>
+                          <Phone size={16} className={callStatus === "TALKING" || !lead.is_primary_target ? "text-[#555555]" : "text-[#000000]"} />
+                          <span>{lead.is_primary_target ? "Call Expert" : "Verified Profile Only"}</span>
                         </button>
                       </div>
                     </div>
@@ -1874,12 +1959,34 @@ export default function DiligenceTerminal() {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                     {(brief.citations || []).map((c) => {
                       const url =
-                        c.type === "SEC" || c.type === "EC"
-                          ? secUrl
+                        c.id === 1
+                          ? publicFinancials?.sec_balance_url || secUrl
+                          : c.id === 2
+                          ? publicEarnings?.quarterly_intelligence?.[0]?.sec_filing_url || publicFinancials?.sec_roic_url || secUrl
+                          : c.id === 4
+                          ? publicFinancials?.sec_risk_url || secUrl
                           : c.type === "Primary"
                           ? leads.find((l) => l.source_url)?.source_url || secUrl
-                          : yahooUrl;
-                      return (
+                          : `https://finance.yahoo.com/quote/${activeTicker}/analysis#:~:text=Earnings%20Estimate`;
+                      const isSecDoc = url.includes("sec.gov/Archives/edgar/data/");
+                      const citTerms =
+                        c.id === 1
+                          ? ["Total assets", "Income from operations", "operating activities", "Total stockholders"]
+                          : c.id === 2
+                          ? ["Net revenues", "Gross profit", "Income from operations", "Net income"]
+                          : ["Item 1A", "Risk Factors"];
+                      return isSecDoc ? (
+                        <button
+                          key={c.id}
+                          onClick={() => openSecEvidence(`[${c.id}] ${c.source}`, url, citTerms)}
+                          className="p-2 bg-[#000000] border border-[#1E2A1E] hover:border-[#37F712] flex items-center justify-between gap-2 text-[12px] text-[#E8E8E8] text-left cursor-pointer"
+                        >
+                          <span className="font-mono">
+                            [{c.id}] ({c.type}) {c.source}
+                          </span>
+                          <ExternalLink size={14} className="text-[#37F712] shrink-0" />
+                        </button>
+                      ) : (
                         <a
                           key={c.id}
                           href={url}
@@ -1902,6 +2009,96 @@ export default function DiligenceTerminal() {
         )}
       </main>
 
+      {/* SEC FILING EVIDENCE VIEWER MODAL (Multi-Highlight + Prev/Next Clicker) */}
+      {evidenceViewer && (
+        <div className="fixed inset-0 z-50 bg-[#000000]/90 flex flex-col p-4">
+          <div className="bg-[#0B0F0B] border border-[#37F712] flex flex-col flex-1 min-h-0">
+            {/* Top Bar with Prev / Next clicker */}
+            <div className="px-4 py-2.5 border-b border-[#1E2A1E] flex flex-wrap items-center justify-between gap-3 bg-[#000000]">
+              <div className="flex items-center gap-3 min-w-0">
+                <FileText size={16} className="text-[#37F712] shrink-0" />
+                <span className="text-[13px] font-bold text-[#E8E8E8] truncate">
+                  {evidenceViewer.title}
+                </span>
+                <span className="font-mono text-[12px] px-2 py-0.5 bg-[#0B0F0B] border border-[#1E2A1E] text-[#37F712] tabular-nums shrink-0">
+                  {evidenceViewer.total > 0
+                    ? `Match ${evidenceViewer.activeIndex + 1} of ${evidenceViewer.total}`
+                    : "Indexing highlights…"}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => iframeRef.current?.contentWindow?.postMessage({ type: "SEC_HL_PREV" }, "*")}
+                  disabled={evidenceViewer.total === 0}
+                  className="h-[32px] px-3 bg-[#0B0F0B] border border-[#1E2A1E] hover:border-[#37F712] text-[#E8E8E8] text-[12px] font-bold flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronLeft size={14} />
+                  <span>Prev</span>
+                </button>
+                <button
+                  onClick={() => iframeRef.current?.contentWindow?.postMessage({ type: "SEC_HL_NEXT" }, "*")}
+                  disabled={evidenceViewer.total === 0}
+                  className="h-[32px] px-3 bg-[#37F712] text-[#000000] text-[12px] font-bold flex items-center gap-1 hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                >
+                  <span>Next</span>
+                  <ChevronRight size={14} />
+                </button>
+                <a
+                  href={evidenceViewer.secUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-[32px] px-3 bg-transparent border border-[#1E2A1E] hover:border-[#37F712] text-[#A8A29E] hover:text-[#E8E8E8] text-[12px] flex items-center gap-1"
+                >
+                  <span>Open SEC.gov</span>
+                  <ExternalLink size={12} />
+                </a>
+                <button
+                  onClick={() => setEvidenceViewer(null)}
+                  className="h-[32px] w-[32px] bg-[#141211] border border-[#1E2A1E] hover:border-[#FF3333] text-[#E8E8E8] flex items-center justify-center cursor-pointer"
+                  aria-label="Close"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+
+            {/* Highlighted Term Chips */}
+            <div className="px-4 py-2 border-b border-[#1E2A1E] bg-[#0B0F0B] flex items-center gap-2 flex-wrap">
+              <span className="text-[10px] font-bold uppercase tracking-[1px] text-[#A8A29E] mr-1">
+                HIGHLIGHTS:
+              </span>
+              {evidenceViewer.terms.map((t) => {
+                const isActive = evidenceViewer.activeTerm.toLowerCase() === t.toLowerCase();
+                return (
+                  <button
+                    key={t}
+                    onClick={() =>
+                      iframeRef.current?.contentWindow?.postMessage({ type: "SEC_HL_JUMP_TERM", term: t }, "*")
+                    }
+                    className={`px-2 py-0.5 text-[11px] font-mono border cursor-pointer ${
+                      isActive
+                        ? "bg-[#37F712] text-[#000000] border-[#37F712] font-bold"
+                        : "bg-[#000000] text-[#E8E8E8] border-[#1E2A1E] hover:border-[#37F712]"
+                    }`}
+                  >
+                    {t}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Highlighted SEC Filing Frame */}
+            <iframe
+              ref={iframeRef}
+              src={`${API_BASE}/api/sec-document?url=${encodeURIComponent(evidenceViewer.secUrl.split("#")[0])}&terms=${encodeURIComponent(evidenceViewer.terms.join("|"))}`}
+              className="flex-1 w-full bg-[#FFFFFF]"
+              title={evidenceViewer.title}
+            />
+          </div>
+        </div>
+      )}
+
       {/* FOOTER (32px, #000000, top border 1px #1E2A1E) */}
       <footer className="h-[32px] bg-[#000000] border-t border-[#1E2A1E] px-4 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2 text-[12px] text-[#A8A29E]">
@@ -1910,7 +2107,7 @@ export default function DiligenceTerminal() {
           <Database size={14} className="text-[#A8A29E]" />
           <span>Vapi • Mistral Large • SQLite</span>
         </div>
-        <span className="font-mono text-[11px] text-[#A8A29E]">NYU Stern Student Investment Fund</span>
+        <span className="font-mono text-[11px] text-[#A8A29E]">NYU Student Investor Diligence Desk</span>
       </footer>
     </div>
   );

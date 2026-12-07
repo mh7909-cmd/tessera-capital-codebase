@@ -449,15 +449,27 @@ def generate_thesis_report(state, ticker, decision):
             else:
                 print(f"[REPORT] ⚠️ token.pickle NOT found at {token_path}. Skipping real upload.")
         
-        if ticker.upper() == "FLY":
-            # Signal completion to UI bridge
-            requests.post(api_bridge_url, json={
-                "type": "GDRIVE_THESIS",
+        # Broadcast DILIGENCE_BRIEF_READY signal with brief details
+        try:
+            from src.utils.diligence_brief_generator import generate_diligence_brief
+            brief = generate_diligence_brief(
+                ticker=ticker,
+                company_name=company_name,
+                decision=decision,
+                analyst_signals=state.get("data", {}).get("analyst_signals"),
+                research_context=state.get("data", {}).get("research_context")
+            )
+            print(f"[REPORT] ✅ 1-Page Diligence Brief generated: {brief['md_path']}")
+            requests.post("http://localhost:8000/signal", json={
+                "type": "DILIGENCE_BRIEF_READY",
+                "ticker": ticker,
+                "brief": brief,
                 "url": gdrive_link,
-                "msg": f"Institutional Thesis for {ticker} live on Google Drive"
+                "msg": f"1-Page Diligence Brief generated for {ticker}"
             }, timeout=2)
-            print(f"[REPORT] Institutional Thesis synchronized to GDrive: {gdrive_link}")
-        
+        except Exception as _be:
+            print(f"[REPORT] ⚠️ 1-Page brief generation skipped: {_be}")
+
     except Exception as e:
         print(f"[REPORT] ⚠️ GDrive synchronization signal failed: {e}")
 

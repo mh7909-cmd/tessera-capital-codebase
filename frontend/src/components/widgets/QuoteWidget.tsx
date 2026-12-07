@@ -48,7 +48,7 @@ export default function QuoteWidget({ ticker, financials }: QuoteWidgetProps) {
           </span>
         </div>
         <a
-          href={financials.yahoo_url || `https://finance.yahoo.com/quote/${ticker}`}
+          href={`${financials.yahoo_url || `https://finance.yahoo.com/quote/${ticker}`}#:~:text=${encodeURIComponent(Number(financials.current_price ?? 0).toFixed(2))}`}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1 text-[11px] font-mono text-[#37F712] hover:underline"

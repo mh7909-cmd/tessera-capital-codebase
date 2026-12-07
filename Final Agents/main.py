@@ -237,14 +237,19 @@ if __name__ == "__main__":
     )
     print_trading_output(result)
 
-    # Trigger live trading and report generation for active trades
+    # Trigger live trading (for non-hold) and institutional brief generation for all evaluated tickers
     for ticker, decision in result["decisions"].items():
         if decision.get("action", "").lower() != "hold":
             # 1. Execute the trade on Alpaca
             print(f"\n[TRADING] Executing live order for {ticker}...")
-            execute_alpaca_trade(ticker, decision)
+            try:
+                execute_alpaca_trade(ticker, decision)
+            except Exception as _te:
+                print(f"[TRADING] ⚠️ Alpaca execution skipped: {_te}")
             
-            # 2. Generate the institutional thesis report
-            print(f"\n[REPORT] Generating institutional thesis for {ticker}...")
-            # Ensure the final state is passed for report generation
+        # 2. Generate the institutional thesis report and 1-Page Diligence Brief
+        print(f"\n[REPORT] Generating institutional thesis for {ticker}...")
+        try:
             generate_thesis_report(result["state"], ticker, decision)
+        except Exception as _re:
+            print(f"[REPORT] ⚠️ Thesis generation notice: {_re}")

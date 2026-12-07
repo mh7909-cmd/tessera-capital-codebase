@@ -33,10 +33,10 @@ def sanitize_dossier(input_path, output_path):
     # White-list of institutional headers we care about
     WHITELIST_HEADERS = [
         "--- INSTITUTIONAL RESEARCH DOSSIER",
-        "FLY - MASTER FINANCIALS",
-        "FLY - SEC QUALITATIVE HEALTH",
-        "FLY - EARNINGS CALL INTELLIGENCE",
-        "FLY - SOCIAL MEDIA SIGNALS",
+        "MASTER FINANCIALS",
+        "SEC QUALITATIVE HEALTH",
+        "EARNINGS CALL INTELLIGENCE",
+        "SOCIAL MEDIA SIGNALS",
         "--- EXPERT CALL TRANSCRIPT",
         "TECHNICAL AUDIT"
     ]

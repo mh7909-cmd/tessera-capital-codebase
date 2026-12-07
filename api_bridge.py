@@ -13,7 +13,7 @@ import asyncio
 import subprocess
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse
 import uvicorn
 import re
 from datetime import datetime
@@ -256,6 +256,60 @@ async def run_public_diligence(ticker: str):
             await _emit_error("Yahoo Finance / SEC EDGAR", str(e), "Verify the ticker symbol is valid, check network access, and click Retry Stage 1.")
             return
 
+        try:
+            from lead_generator import _get_company_profile, SEC_HEADERS
+            import requests as _req_sec
+            prof = _get_company_profile(clean_ticker)
+            if prof.get("cik") and prof.get("cik_raw"):
+                cik_pad = prof["cik"]
+                cik_raw = prof["cik_raw"]
+                fin_report["sec_url"] = f"https://www.sec.gov/edgar/browse/?CIK={cik_pad}"
+                sub_r = await asyncio.to_thread(
+                    _req_sec.get,
+                    f"https://data.sec.gov/submissions/CIK{cik_pad}.json",
+                    headers=SEC_HEADERS,
+                    timeout=5,
+                )
+                if sub_r.status_code == 200:
+                    rec = sub_r.json().get("filings", {}).get("recent", {})
+                    forms = rec.get("form", [])
+                    accs = rec.get("accessionNumber", [])
+                    docs = rec.get("primaryDocument", [])
+                    latest_q_or_k = None
+                    latest_10k = None
+                    for idx_f, frm in enumerate(forms):
+                        if frm in ("10-Q", "10-K"):
+                            doc_u = f"https://www.sec.gov/Archives/edgar/data/{cik_raw}/{accs[idx_f].replace('-', '')}/{docs[idx_f]}"
+                            if not latest_q_or_k:
+                                latest_q_or_k = doc_u
+                            if frm == "10-K" and not latest_10k:
+                                latest_10k = doc_u
+                            if latest_q_or_k and latest_10k:
+                                break
+                    base_doc = latest_q_or_k or fin_report["sec_url"]
+                    tenk_doc = latest_10k or base_doc
+                    roic_term = "Operating%20income"
+                    try:
+                        r_doc = await asyncio.to_thread(_req_sec.get, base_doc, headers=SEC_HEADERS, timeout=5)
+                        if r_doc.status_code == 200:
+                            low_txt = r_doc.text.lower()
+                            for cand_term, enc_term in (
+                                ("operating income", "Operating%20income"),
+                                ("income from operations", "Income%20from%20operations"),
+                                ("gross profit", "Gross%20profit"),
+                            ):
+                                if cand_term in low_txt:
+                                    roic_term = enc_term
+                                    break
+                    except Exception:
+                        pass
+                    fin_report["sec_roic_url"] = f"{base_doc}#:~:text={roic_term}"
+                    fin_report["sec_balance_url"] = f"{base_doc}#:~:text=Total%20assets"
+                    fin_report["sec_fcf_url"] = f"{base_doc}#:~:text=operating%20activities"
+                    fin_report["sec_risk_url"] = f"{tenk_doc}#:~:text=Item%201A"
+        except Exception:
+            pass
+
         fin_out = os.path.join(reports_dir, f"{clean_ticker}_financials.json")
         with open(fin_out, "w") as f:
             json.dump(fin_report, f, indent=2)
@@ -274,16 +328,90 @@ async def run_public_diligence(ticker: str):
         print(f"[STAGE 1] Earnings extraction started for {clean_ticker}", flush=True)
         try:
             from earnings_analyzer import fetch_quarterly_financials, synthesize_quarter_intelligence, analyze_earnings
+            import requests as _req
             t_ec = time.monotonic()
             quarters_raw = await asyncio.wait_for(asyncio.to_thread(fetch_quarterly_financials, clean_ticker, 4), timeout=15.0)
             await broadcast({"event": "log", "data": f"[EARNINGS] Extracting revenue, gross margin & operating cadence across {len(quarters_raw)} quarters..."})
+
+            # Map each quarter's period_end to its exact SEC 10-Q / 10-K document URL + #:~:text= highlight
+            sec_filing_map: dict = {}
+            try:
+                from lead_generator import _get_company_profile, SEC_HEADERS
+                prof = _get_company_profile(clean_ticker)
+                cik_pad = prof.get("cik")
+                cik_raw = prof.get("cik_raw")
+                if cik_pad and cik_raw:
+                    sub_r = await asyncio.to_thread(
+                        _req.get,
+                        f"https://data.sec.gov/submissions/CIK{cik_pad}.json",
+                        headers=SEC_HEADERS,
+                        timeout=6,
+                    )
+                    if sub_r.status_code == 200:
+                        rec = sub_r.json().get("filings", {}).get("recent", {})
+                        forms = rec.get("form", [])
+                        rdates = rec.get("reportDate", [])
+                        accs = rec.get("accessionNumber", [])
+                        docs = rec.get("primaryDocument", [])
+                        for idx_f, frm in enumerate(forms):
+                            if frm in ("10-Q", "10-K") and idx_f < len(rdates) and rdates[idx_f]:
+                                rdate = rdates[idx_f]
+                                if rdate not in sec_filing_map:
+                                    acc_clean = accs[idx_f].replace("-", "")
+                                    sec_filing_map[rdate] = (
+                                        frm,
+                                        f"https://www.sec.gov/Archives/edgar/data/{cik_raw}/{acc_clean}/{docs[idx_f]}",
+                                    )
+            except Exception:
+                pass
+
             rem_ec = 2.8 - (time.monotonic() - t_ec)
             if rem_ec > 0:
                 await asyncio.sleep(rem_ec)
-            quarterly_intel = [
-                synthesize_quarter_intelligence(clean_ticker, q, i + 1, None)
-                for i, q in enumerate(quarters_raw)
-            ]
+
+            quarterly_intel = []
+            for i, q in enumerate(quarters_raw):
+                item = synthesize_quarter_intelligence(clean_ticker, q, i + 1, None)
+                rev_val = float(q.get("revenue") or 0)
+                gm_val = float(q.get("gross_margin_pct") or 0)
+                oi_val = float(q.get("operating_income") or 0)
+                op_margin = round((oi_val / rev_val) * 100, 1) if rev_val else 0.0
+                rev_lbl = f"${rev_val/1e9:.2f}B" if abs(rev_val) >= 1e9 else f"${rev_val/1e6:.1f}M"
+
+                if i + 1 < len(quarters_raw):
+                    prev_q = quarters_raw[i + 1]
+                    prev_rev = float(prev_q.get("revenue") or 0)
+                    prev_gm = float(prev_q.get("gross_margin_pct") or 0)
+                    rev_qoq = ((rev_val - prev_rev) / prev_rev * 100) if prev_rev else 0.0
+                    gm_bps = round((gm_val - prev_gm) * 100)
+                    if rev_qoq > 1.5 and gm_bps >= 0:
+                        item["management_tone"] = f"Constructive • Expansion (+{rev_qoq:.1f}% QoQ, +{gm_bps} bps GM)"
+                    elif rev_qoq < -1.5 and gm_bps < 0:
+                        item["management_tone"] = f"Cautious • Contraction ({rev_qoq:.1f}% QoQ, {gm_bps} bps GM)"
+                    elif gm_bps >= 50:
+                        item["management_tone"] = f"Margin-Focused (+{gm_bps} bps GM QoQ)"
+                    elif gm_bps <= -50:
+                        item["management_tone"] = f"Margin Compression ({gm_bps} bps GM QoQ)"
+                    else:
+                        item["management_tone"] = f"Steady Execution ({rev_qoq:+.1f}% QoQ)"
+                    item["guidance"] = f"Revenue {rev_qoq:+.1f}% QoQ to {rev_lbl}; gross margin {gm_val:.2f}% ({gm_bps:+d} bps QoQ) and {op_margin:.1f}% operating margin."
+                else:
+                    item["management_tone"] = f"Baseline Quarter ({gm_val:.2f}% GM)"
+                    item["guidance"] = f"Baseline period at {rev_lbl} revenue, {gm_val:.2f}% gross margin, and {op_margin:.1f}% operating margin."
+
+                # Attach exact SEC 10-Q/10-K URL with Chrome #:~:text= scroll-to-highlight on the revenue figure
+                p_end = q.get("period_end", "")
+                matched = sec_filing_map.get(p_end)
+                if matched:
+                    frm_type, base_doc_url = matched
+                    rev_thousands = f"{int(round(rev_val / 1000)):,}" if rev_val >= 1000 else ""
+                    if frm_type == "10-K":
+                        frag = "#:~:text=Net%20revenues"
+                    else:
+                        frag = f"#:~:text={_req.utils.quote(rev_thousands)}" if rev_thousands else ""
+                    item["form_type"] = frm_type
+                    item["sec_filing_url"] = f"{base_doc_url}{frag}"
+                quarterly_intel.append(item)
             if quarters_raw and len(quarters_raw) >= 2:
                 rev_change = quarters_raw[0]["revenue"] - quarters_raw[1]["revenue"]
                 sentiment = (
@@ -325,6 +453,18 @@ async def run_public_diligence(ticker: str):
         async def _enrich_earnings_nim():
             try:
                 enriched = await asyncio.wait_for(asyncio.to_thread(analyze_earnings, clean_ticker, 4), timeout=25.0)
+                base_by_period = {q.get("period"): q for q in quarterly_intel}
+                for q in enriched.get("quarterly_intelligence", []):
+                    base_q = base_by_period.get(q.get("period"))
+                    if base_q:
+                        if base_q.get("sec_filing_url"):
+                            q["form_type"] = base_q.get("form_type")
+                            q["sec_filing_url"] = base_q.get("sec_filing_url")
+                        # Never overwrite data-driven QoQ tone/guidance with generic fallback strings
+                        if "Management reaffirmed forward revenue targets" in str(q.get("guidance", "")):
+                            q["guidance"] = base_q.get("guidance", q.get("guidance"))
+                        if q.get("management_tone") in ("Constructive & High-Conviction", "Prudent & Operationally Focused"):
+                            q["management_tone"] = base_q.get("management_tone", q.get("management_tone"))
                 with open(ec_out, "w") as f:
                     json.dump(enriched, f, indent=2)
                 await broadcast({
@@ -339,32 +479,6 @@ async def run_public_diligence(ticker: str):
                 print(f"[EARNINGS NIM BACKGROUND] skipped for {clean_ticker}: {nim_err}", flush=True)
 
         asyncio.create_task(_enrich_earnings_nim())
-
-        # Sub-step 3: Real Ex-Employee, SEC 8-K & Channel Partner Discovery (~3.5s total)
-        await broadcast({"event": "log", "data": f"[PRIMARY] Scanning SEC Form 8-K Item 5.02, LinkedIn & channel partners for {clean_ticker}..."})
-        print(f"[STAGE 1] SEC 8-K, LinkedIn & channel partner discovery started for {clean_ticker}", flush=True)
-        try:
-            from lead_generator import generate_diligence_leads
-            t_pri = time.monotonic()
-            leads = await asyncio.wait_for(asyncio.to_thread(generate_diligence_leads, clean_ticker), timeout=15.0)
-            await broadcast({"event": "log", "data": f"[PRIMARY] Verifying former employee tenure & channel-check clinic/partner sources..."})
-            rem_pri = 3.5 - (time.monotonic() - t_pri)
-            if rem_pri > 0:
-                await asyncio.sleep(rem_pri)
-        except Exception as e:
-            print(f"⚠️ [PRIMARY] Lead discovery warning for {clean_ticker}: {e}", flush=True)
-            await broadcast({"event": "log", "data": f"[PRIMARY] ⚠️ SEC 8-K / News lookup partial: {e}"})
-            leads = []
-
-        if leads:
-            await broadcast({
-                "event": "log",
-                "data": f"[PRIMARY] ✅ Discovery done: {len(leads)} contacts ({max(0, len(leads)-1)} real SEC 8-K / News individuals)."
-            })
-            await broadcast({
-                "event": "signal",
-                "data": {"type": "LEADS_READY", "ticker": clean_ticker, "leads": leads}
-            })
 
         await broadcast({"event": "signal", "data": {"type": "PHASE_CHANGE", "phase": "PUBLIC_COMPLETE", "ticker": clean_ticker}})
 
@@ -491,7 +605,11 @@ async def get_leads_endpoint(ticker: str):
     t = ticker.upper()
     try:
         from lead_generator import generate_diligence_leads
-        leads = generate_diligence_leads(t)
+        t0 = time.monotonic()
+        leads = await asyncio.to_thread(generate_diligence_leads, t)
+        rem = 1.5 - (time.monotonic() - t0)
+        if rem > 0:
+            await asyncio.sleep(rem)
         return {"ticker": t, "leads": leads}
     except Exception as e:
         return {"error": f"Failed to generate leads for {t}: {e}"}
@@ -508,6 +626,70 @@ async def discover_more_leads_endpoint(request: Request):
         return {"ticker": ticker, "leads": more}
     except Exception as e:
         return {"error": f"Failed to discover more leads: {e}"}
+
+async def _delayed_greeting(call_id: str, control_url: str, lead_name: str, delay_s: float = 2.5):
+    """Waits until the call is answered (in-progress), pauses exact delay_s, then triggers Vapi greeting via controlUrl."""
+    import requests as req
+    vapi_key = os.getenv("VAPI_API_KEY", "")
+    if not vapi_key or not call_id or not control_url:
+        return
+    headers = {"Authorization": f"Bearer {vapi_key}"}
+    for _ in range(90):  # up to 45s while ringing
+        await asyncio.sleep(0.5)
+        try:
+            r = await asyncio.to_thread(req.get, f"https://api.vapi.ai/call/{call_id}", headers=headers, timeout=6)
+            if r.status_code != 200:
+                continue
+            d = r.json()
+            st = d.get("status", "")
+            if st in ("ended", "completed"):
+                return
+            if st == "in-progress":
+                # Give user exact 2.5s after pickup to tap Speaker
+                await asyncio.sleep(delay_s)
+                # Re-check in case user already spoke and assistant started responding
+                r2 = await asyncio.to_thread(req.get, f"https://api.vapi.ai/call/{call_id}", headers=headers, timeout=6)
+                if r2.status_code == 200:
+                    d2 = r2.json()
+                    if d2.get("status") in ("ended", "completed"):
+                        return
+                    msgs = d2.get("messages") or []
+                    if any(m.get("role") in ("user", "assistant", "bot") for m in msgs):
+                        return
+                await asyncio.to_thread(
+                    req.post,
+                    control_url,
+                    json={"type": "say", "message": f"Hi {lead_name}, this is Mayank calling from NYU Stern."},
+                    timeout=6,
+                )
+                return
+        except Exception:
+            pass
+
+
+def _extract_call_takeaways(transcript: str, max_chars: int = 360) -> str:
+    """Extracts substantive User responses from a Vapi transcript, skipping greetings and short filler."""
+    if not transcript:
+        return ""
+    skip_phrases = ("yeah. tell me", "how are you doing", "thank you for your time", "only question i can answer")
+    user_chunks = []
+    for line in transcript.splitlines():
+        s = line.strip()
+        if s.lower().startswith("user:"):
+            utter = s.split(":", 1)[1].strip()
+            low = utter.lower()
+            if len(utter) < 25 or any(p in low for p in skip_phrases):
+                continue
+            # Clean speech disfluencies
+            utter = re.sub(r"\b(um|uh|you know),?\s*", "", utter, flags=re.I)
+            utter = re.sub(r"\s{2,}", " ", utter).strip()
+            if utter:
+                user_chunks.append(utter)
+    joined = " ".join(user_chunks).strip()
+    if not joined:
+        return transcript.strip()[:max_chars]
+    return joined[:max_chars]
+
 
 async def _poll_vapi_call(call_id: str, ticker: str, company: str):
     """Polls Vapi API directly until the call ends, then saves & broadcasts the real transcript."""
@@ -633,7 +815,7 @@ async def trigger_call_endpoint(request: Request):
             if resp and isinstance(resp, dict) and resp.get("id"):
                 call_id = resp["id"]
                 await broadcast({"event": "log", "data": f"[VOICE] 📞 Vapi Call ID {call_id} active. Polling for live transcript..."})
-                asyncio.create_task(_poll_vapi_call(call_id, ticker, company))
+                asyncio.create_task(_poll_vapi_call(call_id, ticker, target_company))
                 return {"status": "CALL_TRIGGERED", "call_id": call_id, "response": resp}
             return {"status": "CALL_FAILED", "error": "Vapi did not return a call ID", "response": resp}
         except Exception as e:
@@ -689,7 +871,7 @@ async def summarize_transcript_endpoint(request: Request):
                 from openai import OpenAI
                 client = OpenAI(base_url="https://integrate.api.nvidia.com/v1", api_key=nvidia_key, timeout=12.0, max_retries=0)
                 prompt = (
-                    f"Summarize this NYU Student Investment Fund primary diligence phone interview for {ticker} "
+                    f"Summarize this equity research phone interview for {ticker} "
                     f"in 3 concise bullet points covering: (1) Operational Bottlenecks, (2) Guidance Credibility, (3) Key Risks.\n\n"
                     f"Transcript:\n{transcript[:3000]}"
                 )
@@ -705,12 +887,9 @@ async def summarize_transcript_endpoint(request: Request):
                 summary = None
 
         if not summary:
-            lines = [ln.strip() for ln in transcript.splitlines() if ln.strip()]
-            user_turns = [ln for ln in lines if not ln.lower().startswith("ai:") and "caller:" not in ln.lower()]
-            excerpt = " ".join(user_turns[-3:])[:260] if user_turns else transcript[:260]
+            excerpt = _extract_call_takeaways(transcript, max_chars=360)
             summary = (
                 f"• Key Expert Takeaway ({ticker}): {excerpt}\n"
-                f"• Guidance & Execution: Interview highlighted operational pacing and supply-chain execution sensitivities.\n"
                 f"• Committee Impact: Ready to be cited as primary channel check [3] in the 5-Analyst Debate Council."
             )
 
@@ -821,6 +1000,17 @@ async def proceed_to_debate_endpoint(request: Request):
             with open(ec_json_path, "r") as f:
                 ec_raw = json.load(f)
 
+        voice_json_path = os.path.join(reports_dir, f"{ticker}_voice_transcript.json")
+        voice_raw = {}
+        if os.path.exists(voice_json_path):
+            try:
+                with open(voice_json_path, "r") as f:
+                    voice_raw = json.load(f)
+            except Exception:
+                pass
+        call_note = _extract_call_takeaways(voice_raw.get("transcript") or "", max_chars=280) or (voice_raw.get("summary") or "").strip().replace("\n", " ")[:280]
+        call_snippet = f" Live expert call insight: \"{call_note}\"" if call_note else ""
+
         cname = fin_raw.get("company_name") or ticker
         pe_v = fin_raw.get("pe_ratio", "N/A")
         ev_v = fin_raw.get("ev_ebitda", "N/A")
@@ -830,54 +1020,89 @@ async def proceed_to_debate_endpoint(request: Request):
         fcf_str = f"${fcf_raw/1e9:.2f}B" if isinstance(fcf_raw, (int, float)) and abs(fcf_raw) >= 1e9 else (f"${fcf_raw/1e6:.1f}M" if isinstance(fcf_raw, (int, float)) else "N/A")
         sent_v = ec_raw.get("overall_sentiment", "Constructive")
 
+        from debate_engine import _analyze_call_signal
+        call_sig = _analyze_call_signal(call_note)
+        c_pol = call_sig["polarity"]
+        c_snip = call_sig["snippet"]
+
         cross_exam = [
             {
                 "analyst_id": "devil_advocate",
                 "analyst_name": "Michael Burry (Contrarian Devil's Advocate)",
                 "signal": "BEARISH",
-                "conviction": 80,
+                "conviction": 72 if c_pol == "positive" else (88 if c_pol == "negative" else 80),
                 "reply_to": "Aswath Damodaran (NYU Stern Valuation)",
-                "thesis": f"Challenging {cname}'s {pe_v}x P/E and {ev_v}x EV/EBITDA: if competitive discounting or customer digestion slows top-line growth by 300 bps, multiple compression wipes out near-term upside.",
-                "key_metric": f"P/E {pe_v}x | Multiple Risk",
-                "delta": -7,
+                "thesis": (
+                    f"Acknowledging the positive clinic feedback, {cname} still trades at {pe_v}x P/E and {ev_v}x EV/EBITDA — if macro tightens and case volume slows 300 bps, multiple compression still hurts."
+                    if c_pol == "positive" else
+                    f"The live call directly validates my bear thesis (\"{c_snip}\"): at {pe_v}x P/E, competitive pricing pressure and share loss threaten margins."
+                    if c_pol == "negative" else
+                    f"Challenging {cname}'s {pe_v}x P/E and {ev_v}x EV/EBITDA: if competitive discounting or customer digestion slows top-line growth by 300 bps, multiple compression wipes out near-term upside."
+                ),
+                "key_metric": f"P/E {pe_v}x | Multiple Stress-Test",
+                "delta": -5 if c_pol == "positive" else (-12 if c_pol == "negative" else -7),
             },
             {
                 "analyst_id": "valuation_analyst",
                 "analyst_name": "Aswath Damodaran (NYU Stern Valuation)",
                 "signal": "BULLISH",
-                "conviction": 85,
+                "conviction": 86 if c_pol == "positive" else 78,
                 "reply_to": "Michael Burry (Contrarian Devil's Advocate)",
-                "thesis": f"Story meets numbers: {cname} generates {fcf_str} in free cash flow at {roic_v}% ROIC with an Altman Z-Score of {z_v}, comfortably clearing its cost of capital.",
+                "thesis": (
+                    f"Story meets numbers: {cname} generates {fcf_str} FCF at {roic_v}% ROIC (Z-Score {z_v}), and the live call's customer retention signal lowers reinvestment risk."
+                    if c_pol == "positive" else
+                    f"While {fcf_str} FCF and {roic_v}% ROIC (Z-Score {z_v}) cushion the balance sheet, the field call's demand concerns warrant a higher discount rate."
+                    if c_pol == "negative" else
+                    f"Story meets numbers: {cname} generates {fcf_str} in free cash flow at {roic_v}% ROIC with an Altman Z-Score of {z_v}, comfortably clearing its cost of capital."
+                ),
                 "key_metric": f"ROIC {roic_v}% | FCF {fcf_str}",
-                "delta": 6,
+                "delta": 7 if c_pol == "positive" else (2 if c_pol == "negative" else 6),
             },
             {
                 "analyst_id": "market_sentiment_analyst",
                 "analyst_name": "Warren Buffett (Economic Moat & FCF)",
-                "signal": "BULLISH",
-                "conviction": 82,
+                "signal": "BEARISH" if c_pol == "negative" else "BULLISH",
+                "conviction": 88 if c_pol == "positive" else (66 if c_pol == "negative" else 82),
                 "reply_to": "Michael Burry (Contrarian Devil's Advocate)",
-                "thesis": f"Brand moat and practitioner switching costs protect {cname}'s pricing power and owner earnings even when low-cost rivals try to buy share.",
-                "key_metric": f"Z-Score {z_v} | Moat Durability",
-                "delta": 5,
+                "thesis": (
+                    f"The live call settled the moat question: \"{c_snip}\" — high satisfaction and strong recommendation rates prove {cname}'s brand moat and pricing power are intact."
+                    if c_pol == "positive" else
+                    f"I have to side with Michael on moat risk after the call (\"{c_snip}\") — if practitioners are pushing back, pricing power is eroding."
+                    if c_pol == "negative" else
+                    f"Brand moat and practitioner switching costs protect {cname}'s pricing power and owner earnings even when low-cost rivals try to buy share."
+                ),
+                "key_metric": f"Z-Score {z_v} | Call Moat Verdict",
+                "delta": 7 if c_pol == "positive" else (-5 if c_pol == "negative" else 5),
             },
             {
                 "analyst_id": "disruptive_innovation_analyst",
                 "analyst_name": "Cathie Wood (Disruptive Innovation)",
-                "signal": "BULLISH",
-                "conviction": 90,
+                "signal": "BULLISH" if c_pol != "negative" else "NEUTRAL",
+                "conviction": 92 if c_pol == "positive" else (65 if c_pol == "negative" else 90),
                 "reply_to": "Warren Buffett (Economic Moat & FCF)",
-                "thesis": f"Digital workflow adoption and platform lock-in expand {cname}'s addressable market faster than legacy consensus models assume.",
+                "thesis": (
+                    f"The high recommendation rate from our live clinic check confirms {cname}'s digital workflow lock-in is accelerating adoption faster than consensus expects."
+                    if c_pol == "positive" else
+                    f"Given the cautious field call, {cname} must prove its software & hardware ecosystem can re-accelerate case starts against cheaper rivals."
+                    if c_pol == "negative" else
+                    f"Digital workflow adoption and platform lock-in expand {cname}'s addressable market faster than legacy consensus models assume."
+                ),
                 "key_metric": "Platform S-Curve Adoption",
-                "delta": 4,
+                "delta": 5 if c_pol == "positive" else (0 if c_pol == "negative" else 4),
             },
             {
                 "analyst_id": "technical_momentum_analyst",
                 "analyst_name": "Stanley Druckenmiller (Macro & Momentum)",
-                "signal": "BULLISH",
-                "conviction": 78,
+                "signal": "BEARISH" if c_pol == "negative" else "BULLISH",
+                "conviction": 81 if c_pol == "positive" else (62 if c_pol == "negative" else 78),
                 "reply_to": "Council Floor",
-                "thesis": f"4Q trajectory ('{sent_v}') and institutional support around ${fin_raw.get('current_price', 'N/A')} create asymmetric risk/reward with a defined fundamental stop-out.",
+                "thesis": (
+                    f"Combining positive field channel feedback with 4Q cadence ('{sent_v}') around ${fin_raw.get('current_price', 'N/A')} gives us conviction for upside estimate revisions."
+                    if c_pol == "positive" else
+                    f"Combining negative field feedback with 4Q cadence ('{sent_v}') around ${fin_raw.get('current_price', 'N/A')} argues for trimming exposure until demand stabilizes."
+                    if c_pol == "negative" else
+                    f"4Q trajectory ('{sent_v}') and institutional support around ${fin_raw.get('current_price', 'N/A')} create asymmetric risk/reward with a defined fundamental stop-out.{call_snippet}"
+                ),
                 "key_metric": f"Spot ${fin_raw.get('current_price', 'N/A')} | 4Q {sent_v}",
                 "delta": None,  # lands cleanly on final_target_prob
             },
@@ -970,6 +1195,139 @@ async def proceed_to_debate_endpoint(request: Request):
 
     except Exception as e:
         return {"error": f"Failed to run debate and brief: {e}"}
+
+@app.get("/api/sec-document")
+async def get_sec_document_highlighted(url: str, terms: str = ""):
+    """
+    Fetches an official SEC EDGAR filing HTML and injects multi-term highlighting
+    with Next / Prev navigation via postMessage so the UI can step through every source figure.
+    """
+    import requests as _req
+    import html as _html
+    base_url = url.split("#")[0].strip()
+    if not base_url.startswith("https://www.sec.gov/Archives/edgar/data/"):
+        return HTMLResponse("<h3>Invalid SEC EDGAR archive URL.</h3>", status_code=400)
+
+    try:
+        from lead_generator import SEC_HEADERS
+    except Exception:
+        SEC_HEADERS = {"User-Agent": "NYU-Stern-DiligenceDesk/1.0 (mh7909@nyu.edu)"}
+
+    try:
+        r = await asyncio.to_thread(_req.get, base_url, headers=SEC_HEADERS, timeout=12)
+        if r.status_code != 200:
+            return HTMLResponse(f"<h3>SEC EDGAR returned HTTP {r.status_code}</h3>", status_code=r.status_code)
+        raw_html = r.text
+    except Exception as e:
+        return HTMLResponse(f"<h3>Failed to fetch SEC filing: {_html.escape(str(e))}</h3>", status_code=502)
+
+    # Strip existing scripts for safety
+    clean_html = re.sub(r"<script\b[^>]*>.*?</script>", "", raw_html, flags=re.I | re.S)
+    term_list = [t.strip() for t in terms.split("|") if t.strip()]
+    terms_json = json.dumps(term_list)
+
+    inject = f"""
+<style>
+  body {{ background: #FFFFFF !important; color: #111111 !important; padding: 16px 24px !important; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }}
+  mark.dd-hl {{ background: #FEF08A; color: #000000; padding: 1px 3px; border-radius: 2px; font-weight: 700; box-shadow: 0 0 0 1px #CA8A04; }}
+  mark.dd-hl-active {{ background: #37F712 !important; color: #000000 !important; box-shadow: 0 0 0 3px #000000, 0 0 10px #37F712 !important; }}
+</style>
+<script>
+(function() {{
+  const TERMS = {terms_json};
+  const marks = [];
+  function isVisible(el) {{
+    if (!el) return false;
+    if (el.closest && (el.closest('ix\\\\:header') || el.closest('[style*="display:none"]') || el.closest('[style*="display: none"]'))) return false;
+    return el.offsetParent !== null || el.tagName === 'BODY';
+  }}
+  function highlightAll() {{
+    if (!TERMS.length || !document.body) return;
+    const escaped = TERMS.map(t => t.replace(/[.*+?^${{}}()|[\\]\\\\]/g, '\\\\$&').replace(/\\s+/g, '[\\\\s\\\\u00a0]+'));
+    const rx = new RegExp('(' + escaped.join('|') + ')', 'gi');
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+    const nodes = [];
+    let n;
+    while ((n = walker.nextNode())) {{
+      const p = n.parentElement;
+      if (p && !['STYLE','SCRIPT','MARK','TITLE'].includes(p.tagName) && n.nodeValue && n.nodeValue.trim() && isVisible(p)) {{
+        nodes.push(n);
+      }}
+    }}
+    for (const node of nodes) {{
+      const txt = node.nodeValue;
+      rx.lastIndex = 0;
+      if (!rx.test(txt)) continue;
+      rx.lastIndex = 0;
+      const frag = document.createDocumentFragment();
+      let lastIdx = 0;
+      let m;
+      while ((m = rx.exec(txt)) !== null) {{
+        if (m.index > lastIdx) frag.appendChild(document.createTextNode(txt.slice(lastIdx, m.index)));
+        const mk = document.createElement('mark');
+        mk.className = 'dd-hl';
+        mk.textContent = m[0];
+        mk.dataset.term = m[0].replace(/\\s+/g, ' ').trim();
+        marks.push(mk);
+        frag.appendChild(mk);
+        lastIdx = rx.lastIndex;
+      }}
+      if (lastIdx < txt.length) frag.appendChild(document.createTextNode(txt.slice(lastIdx)));
+      node.parentNode.replaceChild(frag, node);
+    }}
+  }}
+  let cur = -1;
+  function notify() {{
+    window.parent.postMessage({{
+      type: 'SEC_HL_STATE',
+      index: cur < 0 ? 0 : cur,
+      total: marks.length,
+      term: cur >= 0 && marks[cur] ? (marks[cur].dataset.term || '') : ''
+    }}, '*');
+  }}
+  function goTo(idx) {{
+    if (!marks.length) {{ notify(); return; }}
+    if (cur >= 0 && marks[cur]) marks[cur].classList.remove('dd-hl-active');
+    cur = ((idx % marks.length) + marks.length) % marks.length;
+    const el = marks[cur];
+    el.classList.add('dd-hl-active');
+    el.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+    notify();
+  }}
+  window.addEventListener('message', function(ev) {{
+    const d = ev.data || {{}};
+    if (d.type === 'SEC_HL_NEXT') goTo(cur + 1);
+    else if (d.type === 'SEC_HL_PREV') goTo(cur - 1);
+    else if (d.type === 'SEC_HL_JUMP_TERM' && d.term) {{
+      const tLow = String(d.term).replace(/\\s+/g, ' ').trim().toLowerCase();
+      const foundIdx = marks.findIndex((m, i) => i > cur && (m.dataset.term || '').toLowerCase().includes(tLow));
+      const fallbackIdx = foundIdx !== -1 ? foundIdx : marks.findIndex(m => (m.dataset.term || '').toLowerCase().includes(tLow));
+      if (fallbackIdx !== -1) goTo(fallbackIdx);
+    }}
+  }});
+  function init() {{
+    highlightAll();
+    if (marks.length > 0) {{
+      goTo(0);
+    }} else {{
+      notify();
+    }}
+  }}
+  if (document.readyState === 'loading') {{
+    document.addEventListener('DOMContentLoaded', init);
+  }} else {{
+    init();
+  }}
+}})();
+</script>
+"""
+    if "</body>" in clean_html.lower():
+        clean_html = re.sub(r"</body>", lambda _m: inject + "</body>", clean_html, count=1, flags=re.I)
+    else:
+        clean_html += inject
+
+    return HTMLResponse(clean_html)
+
 
 @app.get("/api/download-pdf/{ticker}")
 async def download_pdf_brief(ticker: str):

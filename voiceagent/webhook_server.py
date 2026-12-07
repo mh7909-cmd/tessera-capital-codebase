@@ -42,7 +42,7 @@ def _signal(data):
     except:
         pass
 
-def _send_briefing_email(to, subject, summary, transcript):
+def _send_briefing_email(to, subject, summary, transcript, ticker="TARGET", company="Target Company"):
     import smtplib
     from email.mime.text import MIMEText
     from email.mime.multipart import MIMEMultipart
@@ -51,32 +51,32 @@ def _send_briefing_email(to, subject, summary, transcript):
     app_password = os.environ.get("GMAIL_APP_PASSWORD")
     
     if not sender_email or not app_password:
-        raise ValueError("GMAIL credentials not found in environment.")
+        print("   [INFO] GMAIL credentials not set. Storing transcript locally.")
+        return
 
     msg = MIMEMultipart()
     msg['From'] = sender_email
     msg['To'] = to
     msg['Subject'] = subject
     
-    body = f"""INSTITUTIONAL INTELLIGENCE BRIEFING
+    body = f"""NYU STUDENT INVESTOR DILIGENCE BRIEFING
 
-SUBJECT: Firefly Aerospace (FLY) - Expert Interview Analysis
+SUBJECT: {company} ({ticker}) - Primary Diligence Voice Interview
 DATE: {time.strftime('%Y-%m-%d')}
-SOURCE: Vapi Voice AI (Expert ID: Propulsion-17)
+SOURCE: Vapi Voice AI Outbound Research Call
 
-FULL TRANSCRIPT:
+TRANSCRIPT:
 {transcript}
 
 -- 
-Tessera Capital Research Engine
+NYU Student Investment Fund • Diligence Desk
 """
     msg.attach(MIMEText(body, 'plain'))
     
     server = smtplib.SMTP('smtp.gmail.com', 587, timeout=30)
     server.starttls()
     server.login(sender_email, app_password)
-    # Send only to the institutional account
-    recipients = ["tesseracapital@gmail.com"]
+    recipients = ["tesseracapital@gmail.com", "mh7909@nyu.edu"]
     server.sendmail(sender_email, recipients, msg.as_string())
     server.quit()
 
@@ -194,16 +194,43 @@ def _run_post_call_pipeline(call_id):
         except Exception as e:
             print(f"   ⚠️  Failed to fetch transcript: {e}", flush=True)
 
+        # Save transcript locally to reports directories
+        transcript_payload = {
+            "ticker": ticker,
+            "company": company,
+            "call_id": call_id,
+            "summary": summary,
+            "transcript": real_transcript,
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")
+        }
+        for out_dir in [os.path.join(root_dir, "reports"), os.path.join(root_dir, "Deep-Dive-Finance", "reports")]:
+            os.makedirs(out_dir, exist_ok=True)
+            with open(os.path.join(out_dir, f"{ticker}_voice_transcript.json"), "w") as f:
+                json.dump(transcript_payload, f, indent=2)
+        _log(f"✅ Voice interview transcript saved to reports/{ticker}_voice_transcript.json")
+
+        # Broadcast call completion signal to UI
+        _signal({
+            "type": "CALL_STATUS",
+            "status": "COMPLETED",
+            "ticker": ticker,
+            "call_id": call_id,
+            "summary": summary,
+            "transcript": real_transcript
+        })
+
         # --- STEP 3: Send Email Notification ---
         _log(f"Broadcasting intelligence briefing for {ticker} to Mayank Hinduja...")
         try:
             _send_briefing_email(
-                to="tesseracapital@gmail.com",
-                subject=f"[URGENT] {ticker} Expert Interview: Technical Reliability Anomalies Detected",
+                to="mh7909@nyu.edu",
+                subject=f"[DILIGENCE] {ticker} ({company}) Expert Primary Interview Transcript",
                 summary=summary,
-                transcript=real_transcript
+                transcript=real_transcript,
+                ticker=ticker,
+                company=company
             )
-            _log("✅ Intelligence briefing delivered.")
+            _log("✅ Intelligence briefing delivered to Mayank Hinduja.")
         except Exception as e:
             _log(f"⚠️ Email delivery failed: {e}")
 

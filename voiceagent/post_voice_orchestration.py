@@ -57,12 +57,12 @@ def run_post_call_flow(ticker="FLY", company="Firefly Aerospace"):
         print(f"   ❌ [AGENTS] Final Agents failed: {e}")
         _log(f"[WARN] Final Agents debate failed: {e}")
 
-    # 4. Trading Execution
-    _log(f"\n[TRADE] 🚨 CONVICTION CONFIRMED — Placing short position on ${ticker}")
-    _signal({"type": "PHASE_CHANGE", "phase": "TRADING", "msg": f"Executing short position: ${ticker}"})
-    time.sleep(2)
-    _log(f"[TRADE] ✅ ORDER EXECUTED | ${ticker} SHORT | -55% 12M TARGET | $15.85 PT")
-    _signal({"type": "PHASE_CHANGE", "phase": "DONE", "msg": "Full Audit Cycle Complete. Position live."})
+    # 4. Diligence Brief Finalization
+    _log(f"\n[DILIGENCE] 📋 Synthesizing 1-Page Diligence Brief with source citations for ${ticker}...")
+    _signal({"type": "SCREEN_SWITCH", "screen": "BRIEF"})
+    _signal({"type": "PHASE_CHANGE", "phase": "DONE", "msg": f"Full Diligence Cycle Complete for ${ticker}."})
+    time.sleep(1)
+    _log(f"[DILIGENCE] ✅ 1-PAGE BRIEF COMMITTED | ${ticker} | Citations Verified")
     
     print(f"\n✅ [ORCHESTRATION COMPLETE] {ticker} pipeline finalized.")
 

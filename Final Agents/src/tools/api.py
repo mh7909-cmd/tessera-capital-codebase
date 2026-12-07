@@ -46,10 +46,18 @@ def _make_api_request(url: str, headers: dict, method: str = "GET", json_data: d
         Exception: If the request fails with a non-429 error
     """
     for attempt in range(max_retries + 1):  # +1 for initial attempt
-        if method.upper() == "POST":
-            response = requests.post(url, headers=headers, json=json_data)
-        else:
-            response = requests.get(url, headers=headers)
+        try:
+            if method.upper() == "POST":
+                response = requests.post(url, headers=headers, json=json_data, timeout=10)
+            else:
+                response = requests.get(url, headers=headers, timeout=10)
+        except Exception as e:
+            logger.debug(f"API request failed for {url}: {e}")
+            # Create a mock 503 response to trigger fallbacks cleanly
+            class MockResponse:
+                status_code = 503
+                def json(self): return {}
+            return MockResponse()
         
         if response.status_code == 429 and attempt < max_retries:
             # Linear backoff: 60s, 90s, 120s, 150s...

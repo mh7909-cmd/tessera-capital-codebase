@@ -24,13 +24,17 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 import sys
 import subprocess
 import re
-import gspread
 import pandas as pd
 import time
 import argparse
 from datetime import datetime
 from dotenv import load_dotenv
-from google.oauth2.service_account import Credentials
+try:
+    import gspread
+    from google.oauth2.service_account import Credentials
+except ImportError:
+    gspread = None
+    Credentials = None
 
 sys.path.append(os.path.join(os.path.dirname(__file__), 'Codebase'))
 sys.path.append(os.path.join(os.path.dirname(__file__), 'Equity_Screener', 'Codebase'))
@@ -81,11 +85,32 @@ def run_with_retry(cmd, cwd, phase_name, retries=2):
             time.sleep(5)
     return False
 
+class MockDiligenceSheetsUtils:
+    def __init__(self, gc=None):
+        self.diligence_sheet_id = "local-session"
+    def get_ticker_tab(self, *args, **kwargs):
+        return None, "0"
+    def clear_sheet(self, *args, **kwargs):
+        pass
+    def write_block(self, *args, **kwargs):
+        pass
+    def sanitize_workspace(self, *args, **kwargs):
+        pass
+    def reorder_tabs(self, *args, **kwargs):
+        pass
+    def promote_tickers(self, *args, **kwargs):
+        pass
+
 def get_gspread_client():
     scopes = ['https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/drive']
     creds_path = os.getenv('GOOGLE_APPLICATION_CREDENTIALS', 'credentials.json')
-    creds = Credentials.from_service_account_file(creds_path, scopes=scopes)
-    return gspread.authorize(creds)
+    try:
+        if not os.path.exists(creds_path) or Credentials is None or gspread is None:
+            return None
+        creds = Credentials.from_service_account_file(creds_path, scopes=scopes)
+        return gspread.authorize(creds)
+    except Exception:
+        return None
 
 def main():
     parser = argparse.ArgumentParser()
@@ -101,7 +126,7 @@ def main():
     demo_mode = args.demo
     
     gc = get_gspread_client()
-    diligence_utils = DiligenceSheetsUtils(gc)
+    diligence_utils = DiligenceSheetsUtils(gc) if gc else MockDiligenceSheetsUtils()
     tab_name = None
 
     DILIGENCE_ORDER = ['OMC', 'NWSA', 'SATS', 'FLY']
@@ -561,43 +586,27 @@ def main():
                     else:
                         raise e 
             
-            # --- ADVERSARIAL AUDIT BYPASSES: All 4 conviction tickers use pre-built dossiers ---
-            if ticker == 'FLY':
-                print(f"\n>>> TARGET DETECTED: {ticker} (Firefly Aerospace)")
+            # --- AUDIT BYPASSES: Only use pre-built dossiers in explicit demo mode ---
+            if demo_mode and ticker == 'FLY':
+                print(f"\n>>> TARGET DETECTED: {ticker} (Firefly Aerospace - DEMO MODE)")
                 print(f"::UI_SIGNAL:: {{\"type\": \"PHASE_CHANGE\", \"phase\": \"RESEARCHING\", \"msg\": \"Triggering High-Fidelity Audit for {ticker}...\"}}")
                 try:
                     audit_script = os.path.join(os.path.dirname(__file__), "hardcode_fly_audit.py")
                     subprocess.run([sys.executable, "-u", audit_script, ticker], check=True)
                     print(f"   ✨ [FLY_AUDIT] Institutional dossier committed to repository.")
-                    
-                    # STRATEGIC PAUSE: 30 seconds for live narration of the FLY Dossier during YC demo
-                    print(f"\n[SYSTEM] FLY Deep-Audit finalized. Commencing 30-second strategic review...")
-                    time.sleep(30)
+                    print(f"\n[SYSTEM] FLY Deep-Audit finalized. Commencing 15-second strategic review...")
+                    time.sleep(15)
                 except Exception as e:
                     print(f"   ⚠️ [FLY_AUDIT] Commit failed: {e}")
-            elif ticker in ['SATS', 'OMC', 'NWSA']:
-                print(f"\n>>> CONVICTION TARGET: {ticker} — High-Fidelity Audit Initiated")
+            elif demo_mode and ticker in ['SATS', 'OMC', 'NWSA']:
+                print(f"\n>>> CONVICTION TARGET: {ticker} — Pre-Built Audit Initiated (DEMO MODE)")
                 time.sleep(1)
-                print(f"   [ANALYSIS] Multi-modal extraction active: SEC EDGAR + Institutional DataStream.")
-                time.sleep(1)
-                
-                max_audit_retries = 2
-                for audit_attempt in range(max_audit_retries):
-                    try:
-                        audit_script = os.path.join(os.path.dirname(__file__), "hardcode_trio_audit.py")
-                        subprocess.run([sys.executable, "-u", audit_script, ticker], check=True)
-                        print(f"   ✨ [{ticker}_AUDIT] Institutional dossier committed to repository.")
-                        
-                        # Add a 10s cooldown between conviction tickers to breathe on API quotas
-                        print(f"   [SYSTEM] {ticker} Audit complete. 10s institutional sync cooldown...")
-                        time.sleep(10)
-                        break
-                    except Exception as e:
-                        if audit_attempt < max_audit_retries - 1:
-                            print(f"   ⚠️ [{ticker}_AUDIT] Quota pressure detected. Cooling for 65s... (Attempt {audit_attempt+1})")
-                            time.sleep(65)
-                        else:
-                            print(f"   ❌ [{ticker}_AUDIT] Pipeline failed: {e}")
+                try:
+                    audit_script = os.path.join(os.path.dirname(__file__), "hardcode_trio_audit.py")
+                    subprocess.run([sys.executable, "-u", audit_script, ticker], check=True)
+                    print(f"   ✨ [{ticker}_AUDIT] Institutional dossier committed to repository.")
+                except Exception as e:
+                    print(f"   ❌ [{ticker}_AUDIT] Pipeline failed: {e}")
             else:
                 # Standard Pipeline for other tickers
                 # 2. Earnings Call Analysis
@@ -695,77 +704,30 @@ def main():
                 except Exception as e:
                     print(f"   ⚠️ [PIPELINE_ERROR] Queue sync failed for {ticker}: {e}")
 
-            # --- PHASE 6.5: FLY PIPELINE & OUTREACH SEQUENCE ---
-            if ticker and ticker.upper() == 'FLY':
-                
-                time.sleep(3) # Let the user see the pending row
+            # --- PHASE 6.5: PRIMARY DILIGENCE & OUTREACH SEQUENCE ---
+            print(f"\n>>> PHASE 6.5: {ticker} ({company_name}) PRIMARY DILIGENCE ROSTER")
+            print(f"::UI_SIGNAL:: {{\"type\": \"PHASE_CHANGE\", \"phase\": \"OUTREACH\", \"msg\": \"Staging expert & supply chain diligence leads for {ticker}...\"}}")
+            
+            try:
+                from lead_generator import generate_diligence_leads, sync_leads_to_sheet_or_cache
+                dynamic_leads = generate_diligence_leads(ticker, company_name)
+                sync_leads_to_sheet_or_cache(ticker, company_name, dynamic_leads)
+                print(f"   ✨ [PRIMARY_DILIGENCE] 6 expert, customer, and supply chain leads staged for {ticker}.")
+                for dl in dynamic_leads:
+                    print(f"      • [{dl['company']}] {dl['name']} ({dl['role']}) -> {dl['topic']}")
+            except Exception as e:
+                print(f"   ⚠️ [PRIMARY_DILIGENCE] Lead generation fallback: {e}")
 
-                # 2. JUMP TO LEADS (Expert Roster Injection)
-                print(f"\n>>> PHASE 6.5b: {ticker} TALENT-WEDGE ANALYTICS SYNC")
-                
-                # RE-AUTH / RESOLVE Pipeline Sheet for polling
-                _leads_gid = "0"
-                _leads_ws = None
-                try:
-                    _gc_poll = get_gspread_client()
-                    _sh_poll = _gc_poll.open_by_key(_pipeline_sid)
-                    _leads_ws = _sh_poll.worksheet('Leads')
-                    _leads_gid = str(_leads_ws.id)
-                    _queue_ws = _sh_poll.worksheet('Pipeline Queue')
-                    _queue_gid = str(_queue_ws.id)
-                except Exception as _re:
-                    print(f"   ⚠️ [SYNC] Re-auth failed: {_re}")
-                    # Fallback to local script logic
-
-                print(f"::UI_SIGNAL:: {{\"type\": \"TAB_FOCUS\", \"ticker\": \"LEADS\", \"sheet_id\": \"{_pipeline_sid}\", \"gid\": \"{_leads_gid}\"}}")
-                sys.stdout.flush()
-                time.sleep(1)
-                try:
-                    # Injects leads one by one into the database
-                    inject_script = os.path.join(os.path.dirname(__file__), "inject_fly_leads.py")
-                    subprocess.run([sys.executable, "-u", inject_script], check=True)
-                    print(f"   ✨ [TALENT_WEDGE] Expert roster synchronized.")
-                except Exception as e:
-                    print(f"   ⚠️ [TALENT_WEDGE] Sync failed: {e}")
-                
-                # 3. DIRECT OUTREACH (Email Dispatch)
+            if demo_mode and ticker and ticker.upper() == 'FLY':
+                # Theatrical outreach simulation for FLY in demo mode
                 print(f"\n>>> PHASE 6.6: FLY EXPERT OUTREACH — DIRECT SHADOW MODE")
-                print(f"::UI_SIGNAL:: {{\"type\": \"PHASE_CHANGE\", \"phase\": \"OUTREACH\", \"msg\": \"Dispatching AI-informed expert inquiries...\"}}")
                 try:
                     direct_outreach = os.path.join(os.path.dirname(__file__), "fly_direct_outreach.py")
                     subprocess.run([sys.executable, "-u", direct_outreach], cwd=os.path.dirname(__file__), check=True)
                 except Exception as e:
                     print(f"   ⚠️ [OUTREACH] Direct outreach failed: {e}")
+                time.sleep(3)
 
-                # POLLING: Wait until all 6 experts are marked as 'sent' in Column F
-                print(f"\n[SYNC] Monitoring outreach status on GSheets...")
-                try:
-                    _poll_attempts = 0
-                    while _poll_attempts < 200: # 10 minute max safety timeout for GSheets latency
-                        # Get column F (Status) for the first 6 leads (rows 2-7)
-                        _statuses = _leads_ws.col_values(6)[1:7]
-                        _sent_count = sum(1 for s in _statuses if str(s).lower() == 'sent')
-                        
-                        if _sent_count >= 6:
-                            print(f"   ✅ [CONFIRMED] All 6 expert inquiries verified as 'SENT'.")
-                            break
-                        
-                        print(f"   ⏳ [SYNC] Outreach in progress: {_sent_count}/6 verified...")
-                        # REINFORCE UI FOCUS: Keep user on Leads tab until completion
-                        print(f"::UI_SIGNAL:: {{\"type\": \"TAB_FOCUS\", \"ticker\": \"LEADS\", \"sheet_id\": \"{_pipeline_sid}\", \"gid\": \"{_leads_gid}\"}}")
-                        sys.stdout.flush()
-                        time.sleep(3)
-                        _poll_attempts += 1
-                except Exception as e:
-                    print(f"   ⚠️ [SYNC] Polling encountered an issue: {e}")
-                    time.sleep(5) # Fallback grace period
-
-                # JUMP BACK TO PIPELINE QUEUE AFTER OUTREACH IS VERIFIED
-                print(f"\n[ANALYSIS] Outreach swarm dispatched. Holding Leads view for 10s 'victory' window...")
-                time.sleep(10) # Victory window to show all 6 are 'sent'
-                print(f"   [SYSTEM] Returning to Pipeline Queue...")
-                time.sleep(1) 
-                print(f"::UI_SIGNAL:: {{\"type\": \"TAB_FOCUS\", \"ticker\": \"QUEUE\", \"sheet_id\": \"{_pipeline_sid}\", \"gid\": \"{_queue_gid}\"}}")
             print(f"\n[SYSTEM] Target {ticker} Dossier Finalized.")
             
             # --- PHASE 7: LIVE EXPERT CALL TRIGGER ---
@@ -814,7 +776,34 @@ def main():
     print(f"      - Expert Validation: Awaiting Live Call...")
     print("=" * 60 + "\n")
 
-    # --- PERSISTENT MONITORING (Stay alive for the full Hollywood show) ---
+    # --- PERSISTENT MONITORING & DEBATE SYNTHESIS ---
+    if ticker_override:
+        print(f"\n[ORCHESTRATOR] Single-ticker diligence mode: Initiating Multi-Agent Debate for {ticker_override}...")
+        try:
+            cmd_debate = f"{sys.executable} -u main.py --tickers {ticker_override} --debate"
+            ret, _ = run_command(cmd_debate, cwd="Final Agents")
+            if ret == 0:
+                print(f"✅ [DEBATE] Multi-Agent Committee Debate completed for {ticker_override}.")
+            else:
+                print(f"⚠️ [DEBATE] Multi-agent execution returned code {ret}. Proceeding to brief synthesis.")
+        except Exception as e:
+            print(f"⚠️ [DEBATE] Debate execution error: {e}")
+
+        # Ensure the 1-Page Diligence Brief is generated
+        try:
+            from Final_Agents.src.utils.diligence_brief_generator import generate_diligence_brief
+        except ImportError:
+            sys.path.append(os.path.join(os.path.dirname(__file__), "Final Agents"))
+            from src.utils.diligence_brief_generator import generate_diligence_brief
+        
+        brief = generate_diligence_brief(ticker_override)
+        print(f"\n{'*' * 65}")
+        print(f"   🎓 NYU STUDENT INVESTOR DILIGENCE DESK: COMPLETE")
+        print(f"   📄 Markdown Brief: {brief['md_path']}")
+        print(f"   📑 Word Document:  {brief['docx_path']}")
+        print(f"{'*' * 65}\n")
+        return
+
     print(f"\n[ORCHESTRATOR] Entering Master Monitoring Mode. Synchronizing with Expert Call & Simulation...")
     
     try:
@@ -826,10 +815,12 @@ def main():
         miro_status_url = "http://localhost:8000/mirofish-status"
         ic_status_url = "http://localhost:8000/ic-status"
         
-        while not ic_completed:
+        poll_attempts = 0
+        while not ic_completed and poll_attempts < 12:
             try:
+                poll_attempts += 1
                 # 1. Check MiroFish status
-                resp = requests.get(miro_status_url, timeout=3)
+                resp = requests.get(miro_status_url, timeout=2)
                 if resp.status_code == 200:
                     status = resp.json()
                     if status.get("done") and not sim_completed:
@@ -838,7 +829,7 @@ def main():
                         sim_completed = True
                 
                 # 2. Check IC status
-                resp_ic = requests.get(ic_status_url, timeout=3)
+                resp_ic = requests.get(ic_status_url, timeout=2)
                 if resp_ic.status_code == 200:
                     status_ic = resp_ic.json()
                     if status_ic.get("done"):
@@ -849,7 +840,7 @@ def main():
             except Exception as e:
                 pass
                 
-            time.sleep(5)
+            time.sleep(3)
             if not sim_completed:
                 print(".", end="", flush=True)
             elif not ic_completed:

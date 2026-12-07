@@ -9,8 +9,11 @@ TICKER = "FLY"
 EXPERT = "Technical Architect"
 
 def main():
+    ticker = sys.argv[1].upper() if len(sys.argv) > 1 else "FLY"
+    expert = sys.argv[2] if len(sys.argv) > 2 else "Operations Lead"
+
     print("\n" + "="*60)
-    print("   📡 FIREFLY AEROSPACE — MANUAL DEMO TRIGGER")
+    print(f"   📡 {ticker} — STUDENT DILIGENCE MANUAL TRIGGER")
     print("   ⚠️  BYPASSING VOICE WEBHOOK FOR INSTANT ORCHESTRATION")
     print("="*60)
     
@@ -21,14 +24,14 @@ def main():
         print(f"❌ Error: Orchestrator not found at {orchestrator_path}")
         return
 
-    print(f"\n[SYSTEM] Simulating end-of-call report for {TICKER} [{EXPERT}]...")
-    print(f"[SYSTEM] Launching full autonomous pipeline: Research -> Sim -> Trade\n")
+    print(f"\n[SYSTEM] Simulating end-of-call report for {ticker} [{expert}]...")
+    print(f"[SYSTEM] Launching full autonomous pipeline: Primary Diligence -> Debate -> 1-Page Brief\n")
     
     # Run the orchestrator in a background process
     try:
         # We use Popen so this trigger script can finish and show the user what's happening
         # but the actual work happens in the background.
-        subprocess.Popen([sys.executable, orchestrator_path, TICKER, EXPERT], cwd=base_dir)
+        subprocess.Popen([sys.executable, orchestrator_path, ticker, expert], cwd=base_dir)
         
         print(f"✅ Handoff Successful.")
         print(f"🔗 Pipeline active. Monitoring UI for Phase 0 (Gmail Transcript)...")

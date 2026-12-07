@@ -5,8 +5,8 @@
     "provider": "NVIDIA"
   },
   {
-    "display_name": "Llama 3.1 70B (Fast)",
-    "model_name": "meta/llama-3.1-70b-instruct",
+    "display_name": "Mistral Large 2 (NVIDIA NIM)",
+    "model_name": "mistralai/mistral-large-4-1t-a52b",
     "provider": "NVIDIA"
   },
   {
